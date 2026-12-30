@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Speaker Calibrator</string>
+    <string name="tuning_notification_title">Sound Profile is active</string>
+    <string name="tuning_notification_text">Tap to open the calibrator.</string>
+    <string name="tuning_notification_calibrating">Calibrating speakers…</string>
+</resources>

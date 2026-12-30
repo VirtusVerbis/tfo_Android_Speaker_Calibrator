@@ -1,0 +1,208 @@
+package com.tfs.speakercalib.audio
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.os.Build
+import android.util.Log
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.min
+
+/**
+ * Synchronized playback + capture for calibration sweeps at 48 kHz.
+ */
+class MeasurementAudioIo(private val context: Context) {
+    private val tag = "MeasurementAudioIo"
+    val sampleRateHz: Int = 48_000
+
+    val unprocessedSupported: Boolean
+        get() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val supports = context.getSystemService(AudioManager::class.java)
+                    ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
+                if (supports == "true") return true
+            }
+            return false
+        }
+
+    suspend fun recordWhilePlaying(
+        playbackPcm16: ShortArray,
+        outputFile: File,
+        recordLeadFrames: Int,
+        recordTailFrames: Int = 0,
+    ): Unit = withContext(Dispatchers.IO) {
+        require(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED) {
+            "RECORD_AUDIO not granted"
+        }
+        val totalRecordFrames = recordLeadFrames + playbackPcm16.size / CHANNELS_OUT + recordTailFrames
+        val recordBuffer = ShortArray(totalRecordFrames * CHANNELS_IN)
+        val audioTrack = buildAudioTrack()
+        val audioRecord = buildAudioRecord(totalRecordFrames)
+        audioTrack.play()
+        audioRecord.startRecording()
+        try {
+            var recordIndex = 0
+            val leadEnd = System.nanoTime() + (recordLeadFrames * 1_000_000_000L / sampleRateHz)
+            while (System.nanoTime() < leadEnd && recordIndex < recordLeadFrames) {
+                recordIndex += pumpRecord(audioRecord, recordBuffer, recordIndex, CHANNELS_IN)
+            }
+            var playOffset = 0
+            while (playOffset < playbackPcm16.size) {
+                val played = audioTrack.write(
+                    playbackPcm16,
+                    playOffset,
+                    min(playbackPcm16.size - playOffset, WRITE_CHUNK_FRAMES * CHANNELS_OUT),
+                )
+                if (played > 0) {
+                    playOffset += played
+                }
+                while (recordIndex < recordLeadFrames + playOffset / CHANNELS_OUT &&
+                    recordIndex < totalRecordFrames
+                ) {
+                    recordIndex += pumpRecord(audioRecord, recordBuffer, recordIndex, CHANNELS_IN)
+                }
+            }
+            val tailEnd = System.nanoTime() + (recordTailFrames * 1_000_000_000L / sampleRateHz)
+            while (
+                (recordTailFrames > 0 && System.nanoTime() < tailEnd) ||
+                recordIndex < totalRecordFrames
+            ) {
+                val pumped = pumpRecord(audioRecord, recordBuffer, recordIndex, CHANNELS_IN)
+                if (pumped == 0) break
+                recordIndex += pumped
+            }
+        } finally {
+            runCatching { audioTrack.stop() }
+            runCatching { audioRecord.stop() }
+            audioTrack.release()
+            audioRecord.release()
+        }
+        writeWav(outputFile, recordBuffer, sampleRateHz, CHANNELS_IN)
+        Log.d(tag, "Wrote capture ${outputFile.length()} bytes")
+    }
+
+    private fun pumpRecord(
+        audioRecord: AudioRecord,
+        buffer: ShortArray,
+        frameIndex: Int,
+        channels: Int,
+    ): Int {
+        val scratch = ShortArray(WRITE_CHUNK_FRAMES * channels)
+        val read = audioRecord.read(scratch, 0, scratch.size)
+        if (read <= 0) return 0
+        val frames = read / channels
+        val start = frameIndex * channels
+        if (start + read > buffer.size) return 0
+        scratch.copyInto(buffer, start, 0, read)
+        return frames
+    }
+
+    private fun buildAudioTrack(): AudioTrack {
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRateHz,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val format = AudioFormat.Builder()
+            .setSampleRate(sampleRateHz)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .build()
+        return AudioTrack.Builder()
+            .setAudioAttributes(attributes)
+            .setAudioFormat(format)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .setBufferSizeInBytes(minBuf.coerceAtLeast(WRITE_CHUNK_FRAMES * CHANNELS_OUT * 2))
+            .build()
+    }
+
+    private fun buildAudioRecord(capacityFrames: Int): AudioRecord {
+        val source = if (unprocessedSupported) {
+            MediaRecorder.AudioSource.UNPROCESSED
+        } else {
+            MediaRecorder.AudioSource.MIC
+        }
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRateHz,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val format = AudioFormat.Builder()
+            .setSampleRate(sampleRateHz)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .build()
+        return AudioRecord.Builder()
+            .setAudioSource(source)
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(
+                minBuf.coerceAtLeast(capacityFrames * CHANNELS_IN * 2)
+            )
+            .build()
+    }
+
+    private fun writeWav(file: File, samples: ShortArray, rate: Int, channels: Int) {
+        file.parentFile?.mkdirs()
+        val dataBytes = samples.size * 2
+        FileOutputStream(file).use { stream ->
+            stream.write(wavHeader(dataBytes, rate, channels))
+            val buffer = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN)
+            for (sample in samples) {
+                buffer.clear()
+                buffer.putShort(sample)
+                stream.write(buffer.array())
+            }
+        }
+    }
+
+    private fun wavHeader(dataBytes: Int, rate: Int, channels: Int): ByteArray {
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray())
+        header.putInt(36 + dataBytes)
+        header.put("WAVE".toByteArray())
+        header.put("fmt ".toByteArray())
+        header.putInt(16)
+        header.putShort(1)
+        header.putShort(channels.toShort())
+        header.putInt(rate)
+        header.putInt(rate * channels * 2)
+        header.putShort((channels * 2).toShort())
+        header.putShort(16)
+        header.put("data".toByteArray())
+        header.putInt(dataBytes)
+        return header.array()
+    }
+
+    companion object {
+        private const val CHANNELS_OUT = 2
+        private const val CHANNELS_IN = 1
+        private const val WRITE_CHUNK_FRAMES = 1024
+
+        fun pcm16StereoFromBytes(bytes: ByteArray): ShortArray {
+            val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val out = ShortArray(bytes.size / 2)
+            for (i in out.indices) {
+                out[i] = buffer.short
+            }
+            return out
+        }
+    }
+}
