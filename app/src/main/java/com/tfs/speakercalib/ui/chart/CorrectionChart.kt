@@ -17,12 +17,16 @@ fun CorrectionChart(
     modifier: Modifier = Modifier,
 ) {
     val correction = data.correctionDb ?: return
+    val preview = data.voicingPreview
     val axis = remember { LogAxis(40f, 20_000f, -21f, 9f) }
     val padding = remember { PlotPadding() }
     val (freq, series) = remember(data) {
         downsample(data.frequenciesHz, correction)
     }
     val curve = series.firstOrNull() ?: return
+    val previewCurve = preview?.correctionDb?.takeIf { it.size == correction.size }?.let {
+        downsample(data.frequenciesHz, it).second.firstOrNull()
+    }
     val colors = MaterialTheme.colorScheme
     val alpha = if (calibrationEnabled) 1f else 0.35f
     Canvas(
@@ -50,5 +54,17 @@ fun CorrectionChart(
             strokeWidth = 2.2f,
             alpha = alpha,
         )
+        previewCurve?.let { previewValues ->
+            drawSeries(
+                freq,
+                previewValues,
+                axis,
+                padding,
+                colors.tertiary,
+                strokeWidth = 2f,
+                dashed = true,
+                alpha = alpha * 0.9f,
+            )
+        }
     }
 }

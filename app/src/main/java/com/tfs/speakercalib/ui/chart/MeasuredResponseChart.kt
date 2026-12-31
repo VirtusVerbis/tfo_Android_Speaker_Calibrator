@@ -48,7 +48,21 @@ fun MeasuredResponseChart(
             .fillMaxWidth()
             .height(160.dp),
     ) {
-        drawLogGrid(axis, padding, colors.onSurfaceVariant)
+        drawLogGrid(
+            axis = axis,
+            padding = padding,
+            gridColor = colors.onSurfaceVariant,
+            dbStep = 6f,
+            frequencyTicksHz = listOf(100f, 1000f, 10_000f),
+            frequencyLabels = listOf("100", "1k", "10k"),
+            drawDbLabels = true,
+        )
+        drawFilterTicks(
+            data.filterCenterHz,
+            axis,
+            padding,
+            colors.primary,
+        )
         data.channels.forEachIndexed { index, _ ->
             val rel = prepared.channelsRelative.getOrNull(index) ?: return@forEachIndexed
             val uncertainty = prepared.uncertainties.getOrNull(index)

@@ -36,12 +36,14 @@ Use this document to resume work in the IDE. Update checkboxes and the **Current
 | [x] | Python DSP copied to `app/src/main/python/` + `android_bridge.py` (`ping`, `bypass_level_match_json`) |
 | [x] | Chaquopy + numpy/scipy in `app/build.gradle.kts` |
 | [x] | Models: `SpeakerLayout`, `PlaybackTuning`, `SpeakerProfile` (stub) |
-| [x] | Compose UI shell: layout picker, main switches, service start/stop |
-| [x] | `TuningForegroundService` + `DynamicsProcessingEngine` stub (session 0, flat EQ only) |
-| [ ] | First successful `assembleDebug` on a dev machine (requires local Android SDK) |
+| [x] | Compose UI: main charts, live toggles, voicing+refit, calibrate block |
+| [x] | `TuningForegroundService` + `CompositeApplyEngine` (variant relevel, deep bass, loudness controller) |
+| [x] | `android_bridge`: variants, refit, preview, loudness_apply |
+| [x] | Playback tuning persisted in DataStore |
+| [x] | First successful `assembleDebug` (SDK + CMake deep_bass JNI) |
 | [ ] | End-to-end measure → fit → apply → audible A/B (device test) |
 
-**Current phase:** Phase 1–2 code landed; verify build on device.
+**Current phase:** Phase 2 + partial 4–6 landed; device QA for toggles/charts/refit.
 
 ---
 

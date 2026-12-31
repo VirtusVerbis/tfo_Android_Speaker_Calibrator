@@ -24,6 +24,13 @@ class ProfileRepository(context: Context) {
         loadFromFile(file)
     }
 
+    suspend fun updateProfile(id: String, rawJson: String): SpeakerProfile? = withContext(Dispatchers.IO) {
+        val file = File(root, "$id.json")
+        if (!file.exists()) return@withContext null
+        file.writeText(rawJson)
+        loadFromFile(file)
+    }
+
     suspend fun saveProfile(
         title: String,
         rawJson: String,

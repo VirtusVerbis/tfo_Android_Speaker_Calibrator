@@ -15,6 +15,7 @@ import com.tfs.speakercalib.R
 import com.tfs.speakercalib.data.AppSettingsStore
 import com.tfs.speakercalib.data.ProfileRepository
 import com.tfs.speakercalib.dsp.CalibrationBridge
+import com.tfs.speakercalib.model.LoudnessMakeup
 import com.tfs.speakercalib.model.PlaybackTuning
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,18 +28,19 @@ import org.json.JSONObject
 
 class TuningForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var engine: DynamicsProcessingEngine? = null
+    private var engine: CompositeApplyEngine? = null
     private var tuning = PlaybackTuning()
     private var bypassLevelMatchDb = 0f
     private var inputGainDb = 0f
     private var preqCutoffHz: FloatArray? = null
     private var preqGainDb: FloatArray? = null
     private var profileTitle: String? = null
+    private var profileJson: String? = null
     private var calibrating = false
 
     override fun onCreate() {
         super.onCreate()
-        engine = DynamicsProcessingEngine(this).also { it.attach() }
+        engine = CompositeApplyEngine(this).also { it.attach() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -52,26 +54,45 @@ class TuningForegroundService : Service() {
                     calibrationEnabled = intent.getBooleanExtra(EXTRA_ENABLED, true),
                 )
             }
-            ACTION_RELOAD_PROFILE -> Unit
             ACTION_SET_CALIBRATING -> {
                 calibrating = intent.getBooleanExtra(EXTRA_CALIBRATING, false)
+                engine?.setCalibrating(calibrating)
             }
+            ACTION_APPLY_TUNING -> {
+                tuning = readTuningFromIntent(intent)
+            }
+            ACTION_RELOAD_PROFILE -> Unit
         }
         startForeground(NOTIFICATION_ID, buildNotification())
-        if (intent?.action == ACTION_RELOAD_PROFILE || intent?.action == null) {
-            scope.launch { reloadProfileAndApply() }
-        } else {
-            applyCurrent()
+        when (intent?.action) {
+            ACTION_RELOAD_PROFILE, ACTION_APPLY_TUNING, ACTION_SET_CALIBRATION_ENABLED, null -> {
+                scope.launch { reloadProfileAndApply() }
+            }
+            ACTION_SET_CALIBRATING -> applyCurrent()
+            else -> applyCurrent()
         }
         return START_STICKY
     }
 
+    private fun readTuningFromIntent(intent: Intent): PlaybackTuning {
+        return PlaybackTuning(
+            calibrationEnabled = intent.getBooleanExtra(EXTRA_CALIBRATION_ENABLED, tuning.calibrationEnabled),
+            fullerBass = intent.getBooleanExtra(EXTRA_FULLER_BASS, tuning.fullerBass),
+            deepBass = intent.getBooleanExtra(EXTRA_DEEP_BASS, tuning.deepBass),
+            loudnessCompensation = intent.getBooleanExtra(EXTRA_LOUDNESS_COMP, tuning.loudnessCompensation),
+            loudnessMakeup = makeupFromExtra(intent.getStringExtra(EXTRA_LOUDNESS_MAKEUP)),
+            voicing = tuning.voicing,
+        )
+    }
+
     private suspend fun reloadProfileAndApply() {
         val settings = AppSettingsStore(this)
+        tuning = settings.playbackTuning.first()
         val profiles = ProfileRepository(this)
         val profileId = settings.activeProfileId.first()
         if (profileId == null) {
             profileTitle = null
+            profileJson = null
             bypassLevelMatchDb = 0f
             inputGainDb = 0f
             preqCutoffHz = null
@@ -86,23 +107,34 @@ class TuningForegroundService : Service() {
             applyCurrent()
             return
         }
+        profileJson = raw
         runCatching {
             withContext(Dispatchers.Default) {
                 CalibrationBridge.init(applicationContext)
                 val root = JSONObject(raw)
                 profileTitle = root.optJSONObject("meta")?.optString("title")
                     ?: root.optString("created_at")
-                val fit = root.optJSONObject("fit") ?: return@withContext
-                val fitString = fit.toString()
-                bypassLevelMatchDb = CalibrationBridge.bypassLevelMatchDb(fitString).toFloat()
-                inputGainDb = fit.optDouble("net_input_gain_db", 0.0).toFloat()
+                val bass = CalibrationBridge.bassKey(tuning.fullerBass)
+                val loudness = tuning.loudnessMakeup.toUpstreamKey()
+                val effectiveFit = CalibrationBridge.effectiveFitJson(raw, bass, loudness)
+                bypassLevelMatchDb = CalibrationBridge.bypassLevelMatchDb(effectiveFit).toFloat()
+                val fitObj = JSONObject(effectiveFit)
+                inputGainDb = fitObj.optDouble("net_input_gain_db", 0.0).toFloat()
+                val rate = root.optJSONObject("measurement")?.optInt("rate_hz", 48_000) ?: 48_000
                 val gains = CalibrationBridge.dpPreqGains(
-                    fitString,
+                    effectiveFit,
                     DynamicsProcessingEngine.DEFAULT_BAND_COUNT,
-                    root.optJSONObject("measurement")?.optInt("rate_hz", 48_000) ?: 48_000,
+                    rate,
                 )
                 preqCutoffHz = gains.cutoffHz
                 preqGainDb = gains.gainDb
+                val corner = fitObj.optJSONObject("highpass")
+                    ?.optDouble("frequency_hz", fitObj.optDouble("highpass_hz", 120.0))
+                    ?.toFloat() ?: 120f
+                engine?.setDeepBassCornerHz(corner)
+                val bassShelf = fitObj.optJSONObject("bass_shelf")?.optDouble("gain_db", 0.0)?.toFloat() ?: 0f
+                val linear = fitObj.optDouble("input_gain_linear", 1.0).toFloat()
+                engine?.setFitGainsForLoudness(linear, bassShelf)
             }
         }.onFailure { Log.e(TAG, "Failed to load profile coefficients", it) }
         applyCurrent()
@@ -167,8 +199,14 @@ class TuningForegroundService : Service() {
         const val ACTION_SET_CALIBRATION_ENABLED = "com.tfs.speakercalib.action.SET_CALIBRATION"
         const val ACTION_RELOAD_PROFILE = "com.tfs.speakercalib.action.RELOAD_PROFILE"
         const val ACTION_SET_CALIBRATING = "com.tfs.speakercalib.action.SET_CALIBRATING"
+        const val ACTION_APPLY_TUNING = "com.tfs.speakercalib.action.APPLY_TUNING"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_CALIBRATING = "calibrating"
+        const val EXTRA_CALIBRATION_ENABLED = "calibration_enabled"
+        const val EXTRA_FULLER_BASS = "fuller_bass"
+        const val EXTRA_DEEP_BASS = "deep_bass"
+        const val EXTRA_LOUDNESS_COMP = "loudness_compensation"
+        const val EXTRA_LOUDNESS_MAKEUP = "loudness_makeup"
 
         private const val TAG = "TuningForegroundService"
         private const val CHANNEL_ID = "tuning"
@@ -184,6 +222,17 @@ class TuningForegroundService : Service() {
                 action = ACTION_STOP
             }
             context.startService(intent)
+        }
+
+        fun applyTuning(context: Context, tuning: PlaybackTuning) {
+            send(context) {
+                action = ACTION_APPLY_TUNING
+                putExtra(EXTRA_CALIBRATION_ENABLED, tuning.calibrationEnabled)
+                putExtra(EXTRA_FULLER_BASS, tuning.fullerBass)
+                putExtra(EXTRA_DEEP_BASS, tuning.deepBass)
+                putExtra(EXTRA_LOUDNESS_COMP, tuning.loudnessCompensation)
+                putExtra(EXTRA_LOUDNESS_MAKEUP, tuning.loudnessMakeup.toUpstreamKey())
+            }
         }
 
         fun setCalibrationEnabled(context: Context, enabled: Boolean) {
@@ -207,6 +256,12 @@ class TuningForegroundService : Service() {
         private fun send(context: Context, block: Intent.() -> Unit) {
             val intent = Intent(context, TuningForegroundService::class.java).apply(block)
             context.startForegroundService(intent)
+        }
+
+        private fun makeupFromExtra(key: String?): LoudnessMakeup = when (key) {
+            "balanced" -> LoudnessMakeup.Balanced
+            "matched" -> LoudnessMakeup.Matched
+            else -> LoudnessMakeup.Protected
         }
     }
 }

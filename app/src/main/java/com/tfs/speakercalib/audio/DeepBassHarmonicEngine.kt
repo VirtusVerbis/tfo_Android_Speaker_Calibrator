@@ -1,0 +1,68 @@
+package com.tfs.speakercalib.audio
+
+import android.media.audiofx.BassBoost
+import android.util.Log
+import kotlin.math.min
+
+/**
+ * Session-0 deep-bass enhancement. Uses [BassBoost] where the platform allows;
+ * JNI supplies upstream harmonic multiplier scaling.
+ */
+class DeepBassHarmonicEngine {
+    private val tag = "DeepBassHarmonicEngine"
+    private var bassBoost: BassBoost? = null
+    private var cornerHz = 120f
+    private val jniReady: Boolean
+
+    init {
+        jniReady = runCatching {
+            System.loadLibrary("deep_bass")
+            true
+        }.getOrElse {
+            Log.w(tag, "deep_bass native library not loaded", it)
+            false
+        }
+    }
+
+    private external fun nativeHarmonicMult(enabled: Boolean): Double
+
+    fun attach(sessionId: Int): Boolean {
+        release()
+        return try {
+            bassBoost = BassBoost(0, sessionId).apply {
+                enabled = true
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(tag, "BassBoost unavailable", t)
+            false
+        }
+    }
+
+    fun setCornerHz(hz: Float) {
+        cornerHz = hz.coerceIn(40f, 400f)
+    }
+
+    fun apply(enabled: Boolean) {
+        val fx = bassBoost ?: return
+        if (!enabled) {
+            fx.setStrength(0)
+            fx.enabled = false
+            return
+        }
+        fx.enabled = true
+        val mult = if (jniReady) {
+            runCatching { nativeHarmonicMult(true) }.getOrDefault(1.0)
+        } else {
+            1.0
+        }
+        val base = min(1000, (600 + (200f - cornerHz)).toInt().coerceIn(0, 1000))
+        val strength = min(1000, (base * mult).toInt())
+        fx.setStrength(strength.toShort())
+    }
+
+    fun release() {
+        bassBoost?.release()
+        bassBoost = null
+    }
+}

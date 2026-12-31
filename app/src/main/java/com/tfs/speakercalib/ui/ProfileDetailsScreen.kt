@@ -24,7 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.tfs.speakercalib.ui.chart.CorrectionChart
+import com.tfs.speakercalib.ui.chart.ChartLegendMeasured
+import com.tfs.speakercalib.ui.chart.DeepBassEqualizerStrip
+import com.tfs.speakercalib.ui.chart.EqualizerChart
 import com.tfs.speakercalib.ui.chart.MeasuredResponseChart
 import com.tfs.speakercalib.ui.chart.ProfileChartData
 import com.tfs.speakercalib.dsp.CalibrationBridge
@@ -39,16 +41,24 @@ fun ProfileDetailsScreen(
     var chartData by remember { mutableStateOf<ProfileChartData?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(
+        viewModel.tuning.fullerBass,
+        viewModel.tuning.loudnessMakeup,
+        viewModel.profileRevision,
+    ) {
         val raw = viewModel.loadActiveProfileRaw()
         if (raw.isNullOrBlank()) {
             loadError = "Calibrate speakers first."
         } else {
             CalibrationBridge.init(viewModel.getApplication())
-            chartData = ProfileChartDataParser.parse(raw)
-                ?: ProfileChartDataParser.parse(
-                    CalibrationBridge.repairChartSeries(raw),
-                )
+            val bass = CalibrationBridge.bassKey(viewModel.tuning.fullerBass)
+            val loudness = viewModel.tuning.loudnessMakeup.toUpstreamKey()
+            val variantJson = CalibrationBridge.chartSeriesForVariant(raw, bass, loudness)
+            val base = ProfileChartDataParser.parseFromVariantJson(variantJson)
+                ?: ProfileChartDataParser.parse(CalibrationBridge.repairChartSeries(raw))
+            val eqJson = CalibrationBridge.equalizerChartJson(raw, bass, loudness)
+            val equalizer = ProfileChartDataParser.parseEqualizer(eqJson)
+            chartData = base?.copy(equalizer = equalizer)
             if (chartData == null) {
                 loadError = "Could not read chart data from this profile."
             }
@@ -96,39 +106,25 @@ fun ProfileDetailsScreen(
                         MeasuredResponseChart(data = data)
                         ChartLegendMeasured()
                     }
-                    if (data.hasCorrectionChart()) {
+                    if (data.hasEqualizerChart()) {
                         Text(
-                            "EQ correction vs flat (0 dB)",
+                            "Equalizer — what the calibration does",
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        CorrectionChart(
-                            data = data,
+                        EqualizerChart(
+                            data = data.equalizer!!,
                             calibrationEnabled = viewModel.tuning.calibrationEnabled,
                         )
-                        ChartLegendCorrection()
+                        DeepBassEqualizerStrip(
+                            deepBassEnabled = viewModel.tuning.deepBass,
+                            cornerHz = data.deepBassCornerHz,
+                        )
                     }
-                    if (!data.hasMeasuredChart() && !data.hasCorrectionChart()) {
+                    if (!data.hasMeasuredChart() && !data.hasEqualizerChart()) {
                         Text("This profile has no drawable frequency data.")
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun ChartLegendMeasured() {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Solid: measured L (bright) / R (dim), ±12 dB vs 250–1 kHz median", style = MaterialTheme.typography.bodySmall)
-        Text("Shaded: repeat / noise uncertainty", style = MaterialTheme.typography.bodySmall)
-        Text("Dashed accent: predicted after correction · Dotted: target curve", style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable
-private fun ChartLegendCorrection() {
-    Text(
-        "0 dB is flat (no EQ). The line is the correction the profile applies before the limiter.",
-        style = MaterialTheme.typography.bodySmall,
-    )
 }

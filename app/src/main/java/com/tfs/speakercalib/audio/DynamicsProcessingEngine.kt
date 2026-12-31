@@ -17,6 +17,12 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
 
     private var effect: DynamicsProcessing? = null
     private val bandCount = 32
+    private var loudnessExtraGainDb = 0f
+    /** Extra dB added to sub-250 Hz PreEQ bands for loudness bass taper (delta from nominal shelf). */
+    private var bassShelfDeltaDb: Float? = null
+    private var lastPreqCutoff: FloatArray? = null
+    private var lastPreqGain: FloatArray? = null
+    private var lastInputGainDb = 0f
 
     override fun attach(): Boolean {
         release()
@@ -42,6 +48,13 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
         }
     }
 
+    fun setLoudnessExtras(extraInputGainDb: Float, bassShelfDeltaDb: Float?) {
+        loudnessExtraGainDb = extraInputGainDb
+        this.bassShelfDeltaDb = bassShelfDeltaDb
+        val fx = effect ?: return
+        pushCachedEqAndGain(fx)
+    }
+
     override fun apply(
         tuning: PlaybackTuning,
         bypassLevelMatchDb: Float,
@@ -50,26 +63,40 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
         inputGainDb: Float,
     ) {
         val fx = effect ?: return
+        lastPreqCutoff = preqCutoffHz
+        lastPreqGain = preqGainDb
+        lastInputGainDb = inputGainDb
         if (!tuning.calibrationEnabled) {
             setFlatPreEq(fx)
-            fx.setInputGainAllChannelsTo(bypassLevelMatchDb)
+            fx.setInputGainAllChannelsTo(bypassLevelMatchDb + loudnessExtraGainDb)
             return
         }
+        pushCachedEqAndGain(fx)
+    }
+
+    private fun pushCachedEqAndGain(fx: DynamicsProcessing) {
+        val preqCutoffHz = lastPreqCutoff
+        val preqGainDb = lastPreqGain
         if (preqCutoffHz != null && preqGainDb != null &&
             preqCutoffHz.size == bandCount && preqGainDb.size == bandCount
         ) {
+            val bassDelta = bassShelfDeltaDb
             for (index in 0 until bandCount) {
+                var gain = preqGainDb[index]
+                if (bassDelta != null && bassDelta != 0f && preqCutoffHz[index] < 250f) {
+                    gain += bassDelta
+                }
                 val band = DynamicsProcessing.EqBand(
                     true,
                     preqCutoffHz[index],
-                    preqGainDb[index],
+                    gain,
                 )
                 fx.setPreEqBandAllChannelsTo(index, band)
             }
         } else {
             setFlatPreEq(fx)
         }
-        fx.setInputGainAllChannelsTo(inputGainDb)
+        fx.setInputGainAllChannelsTo(lastInputGainDb + loudnessExtraGainDb)
     }
 
     override fun release() {

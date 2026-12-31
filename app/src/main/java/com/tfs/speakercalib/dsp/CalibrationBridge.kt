@@ -13,15 +13,10 @@ import java.util.concurrent.TimeUnit
 object CalibrationBridge {
     private val startLock = Any()
 
-    /** Called from [com.tfs.speakercalib.SpeakerCalibApplication] after [PyApplication] starts Python. */
     fun markReadyAfterPlatformStart() {
         check(Python.isStarted()) { "PyApplication did not start Python" }
     }
 
-    /**
-     * Ensures the Android Python platform is running. Startup must happen on the main thread;
-     * with [com.chaquo.python.android.PyApplication] that occurs in Application.onCreate.
-     */
     fun init(context: Context) {
         if (Python.isStarted()) return
         val appContext = context.applicationContext
@@ -156,9 +151,50 @@ object CalibrationBridge {
         ).toString(),
     )
 
+    fun refitProfile(profileJson: String, voicing: String, bass: String?, loudness: String?): String {
+        return module().callAttr(
+            "refit_profile_json",
+            profileJson,
+            voicing,
+            bass,
+            loudness,
+        ).toString()
+    }
+
+    fun previewFitCurves(profileJson: String, voicing: String): JSONObject =
+        JSONObject(module().callAttr("preview_fit_curves_json", profileJson, voicing).toString())
+
+    fun effectiveFitJson(profileJson: String, bass: String, loudness: String): String =
+        module().callAttr("effective_fit_json", profileJson, bass, loudness).toString()
+
+    fun chartSeriesForVariant(profileJson: String, bass: String, loudness: String): String =
+        module().callAttr("chart_series_for_variant_json", profileJson, bass, loudness).toString()
+
+    fun equalizerChartJson(profileJson: String, bass: String, loudness: String): String =
+        module().callAttr("equalizer_chart_json", profileJson, bass, loudness).toString()
+
+    fun previewEqualizerChartJson(profileJson: String, voicing: String): String =
+        module().callAttr("preview_equalizer_chart_json", profileJson, voicing).toString()
+
     fun repairChartSeries(profileJson: String): String {
         return module().callAttr("chart_series_json", profileJson).toString()
     }
+
+    fun loudnessApply(
+        sinkVolumeDb: Double,
+        enabled: Boolean,
+        inputGainLinear: Double,
+        bassShelfGainDb: Double,
+    ): String = module().callAttr(
+        "loudness_apply_json",
+        sinkVolumeDb,
+        enabled,
+        inputGainLinear,
+        bassShelfGainDb,
+    ).toString()
+
+    fun mediaVolumeToDb(volumeIndex: Int, maxIndex: Int): String =
+        module().callAttr("media_volume_to_db_json", volumeIndex, maxIndex).toString()
 
     fun dpPreqGains(fitJson: String, bandCount: Int, rateHz: Int): DpPreqGains {
         val out = JSONObject(
@@ -171,6 +207,8 @@ object CalibrationBridge {
             gainDb = FloatArray(gains.length()) { gains.getDouble(it).toFloat() },
         )
     }
+
+    fun bassKey(fullerBass: Boolean): String = if (fullerBass) "full" else "normal"
 
     data class MeasurementProgram(
         val rateHz: Int,

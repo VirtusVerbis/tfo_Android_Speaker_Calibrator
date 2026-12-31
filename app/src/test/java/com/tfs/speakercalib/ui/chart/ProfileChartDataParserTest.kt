@@ -37,4 +37,33 @@ class ProfileChartDataParserTest {
         assertTrue(data.hasMeasuredChart())
         assertTrue(data.hasCorrectionChart())
     }
+
+    @Test
+    fun parseEqualizer_extractsSectionsAndCombined() {
+        val json = """
+            {
+              "frequency_hz": [40.0, 400.0, 4000.0],
+              "combined_db": [-1.0, 0.0, 1.0],
+              "net_input_gain_db": -1.5,
+              "sections": [
+                {
+                  "shape": "peaking",
+                  "frequency_hz": 500.0,
+                  "q": 1.2,
+                  "gain_db": 2.0,
+                  "label": "1",
+                  "node": true,
+                  "curve_db": [-0.5, 0.5, 1.5]
+                }
+              ]
+            }
+        """.trimIndent()
+        val eq = ProfileChartDataParser.parseEqualizer(json)
+        assertNotNull(eq)
+        eq!!
+        assertEquals(3, eq.frequenciesHz.size)
+        assertEquals(1, eq.sections.size)
+        assertEquals(-1.5f, eq.netInputGainDb, 0.01f)
+        assertTrue(eq.hasContent())
+    }
 }

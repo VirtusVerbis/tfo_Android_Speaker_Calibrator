@@ -35,23 +35,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tfs.speakercalib.audio.ResolvedSpeakerLayout
 import com.tfs.speakercalib.calibration.CalibrationState
 import com.tfs.speakercalib.model.LoudnessMakeup
-import com.tfs.speakercalib.model.PlaybackTuning
 import com.tfs.speakercalib.model.SpeakerLayout
 import com.tfs.speakercalib.model.Voicing
+import com.tfs.speakercalib.ui.chart.ChartLegendMeasured
+import com.tfs.speakercalib.ui.chart.DeepBassEqualizerStrip
+import com.tfs.speakercalib.ui.chart.EqualizerChart
+import com.tfs.speakercalib.ui.chart.MeasuredResponseChart
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     viewModel: MainViewModel = viewModel(),
-    onViewProfile: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     val permissions = buildList {
         add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -67,13 +67,16 @@ fun MainScreen(
         viewModel.checkPython()
     }
 
-    LaunchedEffect(viewModel.tuning.calibrationEnabled, viewModel.serviceRunning) {
-        if (viewModel.serviceRunning) {
-            com.tfs.speakercalib.audio.TuningForegroundService.setCalibrationEnabled(
-                context,
-                viewModel.tuning.calibrationEnabled,
-            )
-        }
+    LaunchedEffect(
+        viewModel.activeProfileId,
+        viewModel.profileRevision,
+        viewModel.tuning.fullerBass,
+        viewModel.tuning.loudnessMakeup,
+        viewModel.tuning.calibrationEnabled,
+        viewModel.tuning.voicing,
+        viewModel.profileVoicing,
+    ) {
+        viewModel.refreshCharts()
     }
 
     Column(
@@ -88,33 +91,6 @@ fun MainScreen(
         viewModel.activeProfileTitle?.let { title ->
             Text("Active profile: $title", style = MaterialTheme.typography.bodySmall)
         }
-
-        OutlinedButton(
-            onClick = onViewProfile,
-            enabled = viewModel.activeProfileId != null,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("View profile")
-        }
-
-        LayoutPicker(
-            layout = viewModel.layout,
-            onSelected = viewModel::onLayoutSelected,
-        )
-
-        if (viewModel.layout == SpeakerLayout.Auto &&
-            viewModel.autoResolved == ResolvedSpeakerLayout.Unresolved
-        ) {
-            Text(
-                "Auto could not detect speaker layout. Choose one:",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            SpeakerLayoutToggle(
-                selected = viewModel.autoManualPick,
-                onSelected = viewModel::onAutoManualPick,
-            )
-        }
-
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { viewModel.startService() },
@@ -130,7 +106,75 @@ fun MainScreen(
             }
         }
 
-        Text("Main switches (upstream parity)", style = MaterialTheme.typography.titleMedium)
+        Text("Frequency response", style = MaterialTheme.typography.titleMedium)
+        when {
+            viewModel.chartError != null -> {
+                Text(viewModel.chartError!!, color = MaterialTheme.colorScheme.error)
+            }
+            viewModel.chartData == null -> {
+                Text(
+                    "Calibrate speakers to see measured response and correction curves.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            else -> {
+                val data = viewModel.chartData!!
+                if (!viewModel.tuning.calibrationEnabled) {
+                    Text(
+                        "Calibration off — curves show the profile; audio is level-matched bypass.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (viewModel.refitPending) {
+                    Text(
+                        if (viewModel.previewComputing) {
+                            "Computing voicing preview…"
+                        } else {
+                            "Preview only (dashed) — not playing until you tap Refit."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+                if (data.hasMeasuredChart()) {
+                    Text("Measured response", style = MaterialTheme.typography.bodyMedium)
+                    MeasuredResponseChart(data = data)
+                    ChartLegendMeasured()
+                }
+                if (data.hasEqualizerChart()) {
+                    val eqTitle = buildString {
+                        append("Equalizer — what the calibration does")
+                        if (!viewModel.tuning.calibrationEnabled) append(" (switched off)")
+                    }
+                    Text(eqTitle, style = MaterialTheme.typography.bodyMedium)
+                    EqualizerChart(
+                        data = data.equalizer!!,
+                        calibrationEnabled = viewModel.tuning.calibrationEnabled,
+                    )
+                    Text(
+                        "Coloured bands are individual filters; bright line is the sum. " +
+                            "Dashed line is pre-limiter gain.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    DeepBassEqualizerStrip(
+                        deepBassEnabled = viewModel.tuning.deepBass,
+                        cornerHz = data.deepBassCornerHz,
+                    )
+                    if (viewModel.tuning.loudnessCompensation) {
+                        Text(
+                            "Loudness on — chart shows nominal PEQ; contour follows media volume.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        Text("Sound profile", style = MaterialTheme.typography.titleMedium)
         ToggleRow("Calibration", viewModel.tuning.calibrationEnabled) {
             viewModel.updateTuning { copy(calibrationEnabled = it) }
         }
@@ -143,22 +187,82 @@ fun MainScreen(
         ToggleRow("Loudness", viewModel.tuning.loudnessCompensation) {
             viewModel.updateTuning { copy(loudnessCompensation = it) }
         }
-
         MakeupPicker(
             makeup = viewModel.tuning.loudnessMakeup,
             onSelected = { mode ->
                 viewModel.updateTuning { copy(loudnessMakeup = mode) }
             },
         )
-
-        VoicingPicker(
-            voicing = viewModel.tuning.voicing,
-            onSelected = { value ->
-                viewModel.updateTuning { copy(voicing = value) }
-            },
+        Text(
+            "Adjust louder mode anytime after a profile exists.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        Text("Tune voicing", style = MaterialTheme.typography.titleMedium)
+        VoicingPicker(
+            voicing = viewModel.tuning.voicing,
+            onSelected = { viewModel.updateVoicingOnly(it) },
+        )
+        Text(
+            "Shapes the EQ target. Not instant like the switches above—tap Refit after " +
+                "changing, or set before Calibrate.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val refitting = viewModel.refitState is MainViewModel.RefitState.Running
         val calibrating = viewModel.calibrationState is CalibrationState.Running
+        OutlinedButton(
+            onClick = { viewModel.refitVoicing() },
+            enabled = viewModel.refitPending && !refitting && !calibrating,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (refitting) "Refitting…" else "Refit with these settings")
+        }
+        Text(
+            "Re-fits your last measurement. No new sweeps.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        when (val refit = viewModel.refitState) {
+            is MainViewModel.RefitState.Failed -> Text(
+                refit.message,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            else -> Unit
+        }
+        if (!viewModel.canRefit && viewModel.activeProfileId != null) {
+            Text(
+                "Voicing changes apply on the next calibration.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Text("Calibrate speakers", style = MaterialTheme.typography.titleMedium)
+        LayoutPicker(
+            layout = viewModel.layout,
+            onSelected = viewModel::onLayoutSelected,
+        )
+        if (viewModel.layout == SpeakerLayout.Auto &&
+            viewModel.autoResolved == ResolvedSpeakerLayout.Unresolved
+        ) {
+            Text(
+                "Auto could not detect speaker layout. Choose one:",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            SpeakerLayoutToggle(
+                selected = viewModel.autoManualPick,
+                onSelected = viewModel::onAutoManualPick,
+            )
+        }
+        Text(
+            "Set media volume to your usual listening level (about mid–high). Avoid near-zero " +
+                "and maximum if the speaker distorts. Keep volume unchanged for the whole run.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Button(
             onClick = { viewModel.calibrate() },
             enabled = viewModel.layoutReady && !calibrating,
@@ -166,7 +270,6 @@ fun MainScreen(
         ) {
             Text(if (calibrating) "Calibrating…" else "Calibrate speakers")
         }
-
         when (val state = viewModel.calibrationState) {
             is CalibrationState.Running -> Text(state.message, style = MaterialTheme.typography.bodySmall)
             is CalibrationState.Failed -> Text(state.message, color = MaterialTheme.colorScheme.error)

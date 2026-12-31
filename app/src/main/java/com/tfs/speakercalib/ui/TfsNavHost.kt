@@ -17,12 +17,7 @@ fun TfsNavHost() {
     val viewModel: MainViewModel = viewModel()
     NavHost(navController = navController, startDestination = Routes.MAIN) {
         composable(Routes.MAIN) {
-            MainScreen(
-                viewModel = viewModel,
-                onViewProfile = {
-                    navController.navigate(Routes.PROFILE_DETAILS)
-                },
-            )
+            MainScreen(viewModel = viewModel)
         }
         composable(Routes.PROFILE_DETAILS) {
             ProfileDetailsScreen(

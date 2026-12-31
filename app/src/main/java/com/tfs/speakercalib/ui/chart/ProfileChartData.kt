@@ -8,6 +8,32 @@ data class ChannelCurve(
     val uncertaintyDb: FloatArray?,
 )
 
+data class VoicingPreviewCurves(
+    val correctionDb: FloatArray,
+    val predictedDb: FloatArray?,
+)
+
+data class EqualizerSection(
+    val shape: String,
+    val frequencyHz: Float,
+    val q: Float,
+    val gainDb: Float,
+    val label: String,
+    val node: Boolean,
+    val curveDb: FloatArray,
+)
+
+data class EqualizerChartData(
+    val frequenciesHz: FloatArray,
+    val sections: List<EqualizerSection>,
+    val combinedDb: FloatArray,
+    val netInputGainDb: Float,
+    val combinedPreviewDb: FloatArray? = null,
+) {
+    fun hasContent(): Boolean =
+        frequenciesHz.size >= 2 && combinedDb.size == frequenciesHz.size && sections.isNotEmpty()
+}
+
 data class ProfileChartData(
     val title: String,
     val frequenciesHz: FloatArray,
@@ -16,16 +42,27 @@ data class ProfileChartData(
     val predictedDb: FloatArray?,
     val targetAlignedDb: FloatArray?,
     val correctionDb: FloatArray?,
+    val voicingPreview: VoicingPreviewCurves? = null,
+    val equalizer: EqualizerChartData? = null,
+    val filterCenterHz: FloatArray = floatArrayOf(),
+    /** High-pass / harmonic knee from fit (matches deep-bass DSP corner). */
+    val deepBassCornerHz: Float = 120f,
 ) {
     fun hasMeasuredChart(): Boolean = frequenciesHz.size >= 2 && channels.isNotEmpty()
 
     fun hasCorrectionChart(): Boolean =
         correctionDb != null && correctionDb.size >= 2 && frequenciesHz.size >= 2
+
+    fun hasEqualizerChart(): Boolean = equalizer?.hasContent() == true
 }
 
 object ProfileChartDataParser {
     fun parse(profileJson: String): ProfileChartData? {
         return runCatching { parseOrThrow(profileJson) }.getOrNull()
+    }
+
+    fun parseFromVariantJson(variantProfileJson: String): ProfileChartData? {
+        return parse(variantProfileJson)
     }
 
     fun parseOrThrow(profileJson: String): ProfileChartData {
@@ -57,6 +94,12 @@ object ProfileChartDataParser {
         val target = fit?.optJSONObject("target")?.optJSONArray("aligned_db")?.toFloatArray()
             ?: fit?.optJSONArray("aligned_target_db")?.toFloatArray()
         val correction = fit?.optJSONArray("correction_response_db")?.toFloatArray()
+        val filterCenters = fit?.optJSONArray("filters")?.let { filters ->
+            FloatArray(filters.length()) { i ->
+                filters.getJSONObject(i).getDouble("frequency_hz").toFloat()
+            }
+        } ?: floatArrayOf()
+        val deepBassCorner = harmonicCornerHz(fit)
         return ProfileChartData(
             title = title,
             frequenciesHz = frequencies,
@@ -65,7 +108,50 @@ object ProfileChartDataParser {
             predictedDb = predicted?.takeIf { it.size == frequencies.size },
             targetAlignedDb = target?.takeIf { it.size == frequencies.size },
             correctionDb = correction?.takeIf { it.size == frequencies.size },
+            filterCenterHz = filterCenters,
+            deepBassCornerHz = deepBassCorner,
         )
+    }
+
+    private fun harmonicCornerHz(fit: JSONObject?): Float {
+        if (fit == null) return 120f
+        val highpass = fit.optJSONObject("highpass")
+        return highpass
+            ?.optDouble("frequency_hz")
+            ?.toFloat()
+            ?: fit.optDouble("highpass_hz", 120.0).toFloat()
+    }
+
+    fun parseEqualizer(json: String, combinedPreviewDb: FloatArray? = null): EqualizerChartData? {
+        return runCatching {
+            val root = JSONObject(json)
+            val frequencies = root.getJSONArray("frequency_hz").toFloatArray()
+            val combined = root.getJSONArray("combined_db").toFloatArray()
+            val net = root.getDouble("net_input_gain_db").toFloat()
+            val sectionsJson = root.getJSONArray("sections")
+            val sections = mutableListOf<EqualizerSection>()
+            for (i in 0 until sectionsJson.length()) {
+                val item = sectionsJson.getJSONObject(i)
+                sections.add(
+                    EqualizerSection(
+                        shape = item.getString("shape"),
+                        frequencyHz = item.getDouble("frequency_hz").toFloat(),
+                        q = item.getDouble("q").toFloat(),
+                        gainDb = item.getDouble("gain_db").toFloat(),
+                        label = item.getString("label"),
+                        node = item.getBoolean("node"),
+                        curveDb = item.getJSONArray("curve_db").toFloatArray(),
+                    ),
+                )
+            }
+            EqualizerChartData(
+                frequenciesHz = frequencies,
+                sections = sections,
+                combinedDb = combined,
+                netInputGainDb = net,
+                combinedPreviewDb = combinedPreviewDb?.takeIf { it.size == combined.size },
+            )
+        }.getOrNull()
     }
 
     private fun computeReference(frequencies: FloatArray, channels: List<ChannelCurve>): Float {
