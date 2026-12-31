@@ -24,7 +24,7 @@ Python modules under `app/src/main/python/` are copied from `vendor/omarchy-spea
 
 ## Build
 
-1. Open **`d:\tfs_android_spkr_calib`** in Android Studio (**File → Open**). Android Studio will offer to create the Gradle wrapper if `gradlew` is missing.
+1. Open **`c:\tfo_android_spkr_calib`** in Android Studio (**File → Open**). Android Studio will offer to create the Gradle wrapper if `gradlew` is missing.
 2. Let Gradle sync finish; Chaquopy downloads Python wheels on the first build.
 3. Run the **app** configuration on a physical device (API 28+; speaker calibration needs a real mic and speaker).
 
