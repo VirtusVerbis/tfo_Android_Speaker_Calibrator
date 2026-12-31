@@ -35,30 +35,49 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
     var attached: Boolean = false
         private set
 
+    var mbcEnabled: Boolean = false
+        private set
+
     override fun attach(): Boolean {
         release()
+        if (tryAttach(useMbc = true)) {
+            return true
+        }
+        Log.w(tag, "DynamicsProcessing with MBC failed; retrying without MBC")
+        return tryAttach(useMbc = false)
+    }
+
+    private fun tryAttach(useMbc: Boolean): Boolean {
         return try {
             val limiter = PlaybackLimiterConfig.buildLimiter(limiterCeilingDbfs, makeupMode)
+            val mbcBands = if (useMbc) PlaybackLimiterConfig.MBC_BAND_COUNT else 0
             val config = DynamicsProcessing.Config.Builder(
                 /* variant= */ 0,
                 /* channelCount= */ 2,
                 /* preEqInUse= */ true,
                 /* preEqBandCount= */ bandCount,
-                /* mbcInUse= */ false,
-                /* mbcBandCount= */ 0,
+                /* mbcInUse= */ useMbc,
+                /* mbcBandCount= */ mbcBands,
                 /* postEqInUse= */ true,
                 /* postEqBandCount= */ bandCount,
                 /* limiterInUse= */ true,
             ).setLimiterAllChannelsTo(limiter).build()
-            effect = DynamicsProcessing(0, SESSION_ID, config).apply {
+            val fx = DynamicsProcessing(0, SESSION_ID, config).apply {
                 enabled = true
             }
+            if (useMbc) {
+                PlaybackLimiterConfig.applyMbcBands(fx, makeupMode)
+            }
+            effect = fx
+            mbcEnabled = useMbc
             attached = true
             logLimiterState("attach")
             true
         } catch (t: Throwable) {
-            Log.e(tag, "DynamicsProcessing unavailable on this device", t)
+            Log.e(tag, "DynamicsProcessing attach failed (mbc=$useMbc)", t)
+            effect = null
             attached = false
+            mbcEnabled = false
             false
         }
     }
@@ -69,6 +88,9 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
         val fx = effect ?: return
         val limiter = PlaybackLimiterConfig.buildLimiter(limiterCeilingDbfs, makeupMode)
         fx.setLimiterAllChannelsTo(limiter)
+        if (mbcEnabled) {
+            PlaybackLimiterConfig.applyMbcBands(fx, makeupMode)
+        }
         logLimiterState("setLimiterProfile")
     }
 
@@ -156,6 +178,7 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
         effect?.release()
         effect = null
         attached = false
+        mbcEnabled = false
     }
 
     private fun logLimiterState(reason: String) {

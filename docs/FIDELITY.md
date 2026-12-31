@@ -24,7 +24,11 @@ ISO-style contour is applied on **PostEQ** when enabled (calibration stays on Pr
 
 ## Deep bass
 
-Upstream **bankstown** harmonic synthesis needs per-sample DSP. On Android we use a **BassBoost proxy** scaled from measurement knee and harmonic residual (`deep_bass_strength_json`). Native `deep_bass.cpp` holds a reference harmonic model for tuning, not the live path.
+Upstream **bankstown** harmonic synthesis needs per-sample DSP. On Android we use a **BassBoost proxy** driven by `deep_bass_harmonic_params_json` (knee, `mult`, floor/ceil HP, drive/scale/amount) and JNI reference RMS in `deep_bass.cpp`. This is not full PipeWire bankstown on the live path; sideloaded apps cannot insert arbitrary per-sample DSP on the global mix.
+
+## Dynamics (MBC + limiter)
+
+Session-0 `DynamicsProcessing` runs **2-band MBC** (gentle bypass except **Matched** loudness makeup) before the profile **limiter** ceiling. If attach fails with MBC enabled, the engine retries without MBC (Diagnostics reports MBC on/off).
 
 ## Limits
 
@@ -34,4 +38,4 @@ Upstream **bankstown** harmonic synthesis needs per-sample DSP. On Android we us
 
 ## Measurement
 
-Prefer **UNPROCESSED** mic when exposed. Calibration capture uses **AAudio** when [`measurement_io`](app/src/main/cpp/measurement_io.cpp) loads and `AAudio_isAAudioSupported()`; otherwise `AudioTrack` + `AudioRecord`. Music playback is unchanged.
+Prefer **UNPROCESSED** mic when exposed. Calibration capture uses **AAudio** when [`measurement_io`](app/src/main/cpp/measurement_io.cpp) loads and `AAudio_isAAudioSupported()`; otherwise `AudioTrack` + `AudioRecord`. Each profile stores `measurement.io` (`backend`, `unprocessed_requested`, `warmup_ms`). Optional **speaker warmup** (~400 ms) runs before level search. Compare repeatability with `measurement_midband_rmse_json` (500 Hz–8 kHz). Music playback is unchanged.

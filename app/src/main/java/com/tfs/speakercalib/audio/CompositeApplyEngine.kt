@@ -36,6 +36,13 @@ class CompositeApplyEngine(context: Context) : ApplyEngine {
         }
     }
 
+    val dynamicsMbcActive: Boolean
+        get() = dynamics.mbcEnabled
+
+    fun setDeepBassHarmonicParams(params: DeepBassHarmonicParams) {
+        deepBass.setHarmonicParams(params)
+    }
+
     fun setDeepBassCornerHz(hz: Float) {
         deepBass.setCornerHz(hz)
     }

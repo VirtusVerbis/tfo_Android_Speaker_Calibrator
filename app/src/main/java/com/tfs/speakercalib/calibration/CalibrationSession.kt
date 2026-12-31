@@ -101,6 +101,11 @@ class CalibrationSession(
             return null
         }
 
+        if (MeasurementAudioIo.WARMUP_ENABLED) {
+            onState(CalibrationState.Running("Warming up speaker…"))
+            audio.playSpeakerWarmup()
+        }
+
         onState(CalibrationState.Running("Finding measurement level…"))
         val levelSearch = LevelSearchRunner(audio, workDir).run()
         val selectedLevel = levelSearch.getDouble("selected_level_dbfs")
@@ -131,6 +136,9 @@ class CalibrationSession(
         )
         measurement = JSONObject(measurement.toString()).apply {
             put("level_search", levelSearch)
+            audio.lastCaptureInfo?.let { info ->
+                put("io", JSONObject(info.toJsonMap()))
+            }
         }
 
         val quality = measurement.getJSONObject("quality")
@@ -225,13 +233,18 @@ class CalibrationSession(
             recordTailFrames = (0.5 * rate).toInt(),
         )
         onState(CalibrationState.Running("Analysing check…"))
-        val measurement = CalibrationBridge.analyseMeasurementWav(
+        var measurement = CalibrationBridge.analyseMeasurementWav(
             measureWav.absolutePath,
             program.scheduleJson,
             selectedLevelDbfs,
             rate,
             layoutKey,
         )
+        audio.lastCaptureInfo?.let { info ->
+            measurement = JSONObject(measurement.toString()).apply {
+                put("io", JSONObject(info.toJsonMap()))
+            }
+        }
         val report = CalibrationBridge.checkCalibration(profileJson, measurement.toString())
         return report
     }

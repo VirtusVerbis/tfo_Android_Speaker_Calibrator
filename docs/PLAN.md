@@ -280,6 +280,14 @@ See [`docs/FIDELITY.md`](FIDELITY.md) and [`docs/DEVICE_QA.md`](DEVICE_QA.md).
 
 **Gate:** complete [`DEVICE_QA.md`](DEVICE_QA.md) on hardware before claiming audible sign-off.
 
+## Audio M1–M3 (post-F6)
+
+| Track | Focus | Status |
+|-------|--------|--------|
+| M1 | AAudio sync fix, `measurement.io`, warmup, midband RMSE helper, Diagnostics | Landed |
+| M2 | DP 2-band MBC + limiter; OEM attach fallback | Landed |
+| M3 | `deep_bass_harmonic_params_json` + JNI; BassBoost mapping | Landed |
+
 ---
 
 ## Risks & mitigations

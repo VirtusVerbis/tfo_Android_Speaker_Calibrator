@@ -31,8 +31,12 @@ import androidx.core.content.ContextCompat
 import com.tfs.speakercalib.audio.CompositeApplyEngine
 import com.tfs.speakercalib.audio.MeasurementAudioIo
 import com.tfs.speakercalib.audio.TuningForegroundService
+import com.tfs.speakercalib.data.AppSettingsStore
+import com.tfs.speakercalib.data.ProfileRepository
 import com.tfs.speakercalib.dsp.CalibrationBridge
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,22 +87,43 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
         }.getOrElse { "error: ${it.message}" }
         val dpProbe = CompositeApplyEngine(context).let { engine ->
             val ok = engine.attach()
+            val mbc = engine.dynamicsMbcActive
             engine.release()
-            ok
+            ok to mbc
         }
-        lines = listOf(
-            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-            "Device ${Build.MANUFACTURER} ${Build.MODEL}",
-            "UNPROCESSED mic: ${io.unprocessedSupported}",
-            "Measurement IO: ${if (io.prefersAaudio) "AAudio (native)" else "Java AudioTrack/Record"}",
-            "Audio route (first output): $route",
-            "DynamicsProcessing attach: ${if (dpProbe) "OK" else "FAILED"}",
-            "Python: $python",
-            "FGS: enable from main screen before listening tests",
-            "",
-            "Turn off Dolby/DTS/sound enhancement in system settings for cleaner measure/apply.",
-            "Session-0 EQ applies to built-in speaker paths; Bluetooth may bypass effects.",
-        )
+        val profileIoLine = runCatching {
+            CalibrationBridge.init(context)
+            val settings = AppSettingsStore(context)
+            val profiles = ProfileRepository(context)
+            val activeId = settings.activeProfileId.first() ?: return@runCatching null
+            val raw = profiles.loadProfile(activeId)?.rawJson ?: return@runCatching null
+            val ioMeta = JSONObject(raw).optJSONObject("measurement")?.optJSONObject("io")
+                ?: return@runCatching null
+            val backend = ioMeta.optString("backend", "?")
+            val unproc = ioMeta.optBoolean("unprocessed_requested", false)
+            val warmup = ioMeta.optInt("warmup_ms", 0)
+            buildString {
+                append("Active profile measure: $backend, unprocessed=$unproc")
+                if (warmup > 0) append(", warmup=${warmup}ms")
+            }
+        }.getOrNull()
+        lines = buildList {
+            add("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            add("Device ${Build.MANUFACTURER} ${Build.MODEL}")
+            add("UNPROCESSED mic: ${io.unprocessedSupported}")
+            add("Measurement IO: ${if (io.prefersAaudio) "AAudio (native)" else "Java AudioTrack/Record"}")
+            profileIoLine?.let { add(it) }
+            add("Audio route (first output): $route")
+            add(
+                "DynamicsProcessing attach: ${if (dpProbe.first) "OK" else "FAILED"}" +
+                    if (dpProbe.first) " (MBC ${if (dpProbe.second) "on" else "off/fallback"})" else "",
+            )
+            add("Python: $python")
+            add("FGS: enable from main screen before listening tests")
+            add("")
+            add("Turn off Dolby/DTS/sound enhancement in system settings for cleaner measure/apply.")
+            add("Session-0 EQ applies to built-in speaker paths; Bluetooth may bypass effects.")
+        }
     }
 
     Scaffold(

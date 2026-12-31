@@ -217,18 +217,27 @@ object CalibrationBridge {
             bandCount,
         ).toString()
 
-    fun deepBassStrength(fitJson: String, measurementQualityJson: String?): JSONObject {
-        val out = if (measurementQualityJson != null) {
-            module().callAttr(
-                "deep_bass_strength_json",
-                fitJson,
-                measurementQualityJson,
-            )
-        } else {
-            module().callAttr("deep_bass_strength_json", fitJson, null)
-        }
+    fun deepBassStrength(fitJson: String, measurementQualityJson: String?): JSONObject =
+        deepBassHarmonicParams(fitJson, measurementQualityJson)
+
+    fun deepBassHarmonicParams(fitJson: String, measurementQualityJson: String?): JSONObject {
+        val out = module().callAttr(
+            "deep_bass_harmonic_params_json",
+            fitJson,
+            measurementQualityJson,
+            true,
+        )
         return JSONObject(out.toString())
     }
+
+    fun measurementMidbandRmse(measurementAJson: String, measurementBJson: String): JSONObject =
+        JSONObject(
+            module().callAttr(
+                "measurement_midband_rmse_json",
+                measurementAJson,
+                measurementBJson,
+            ).toString(),
+        )
 
     fun checkCalibration(profileJson: String, measurementJson: String): JSONObject =
         JSONObject(module().callAttr(

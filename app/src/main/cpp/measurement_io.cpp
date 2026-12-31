@@ -141,7 +141,7 @@ Java_com_tfs_speakercalib_audio_MeasurementIoNative_recordWhilePlayingNative(
     AAudioStream_requestStart(inStream);
     AAudioStream_requestStart(outStream);
 
-    int recordFrame = pumpInput(inStream, capture.data(), totalRecordFrames, 0);
+    int recordFrame = 0;
     while (recordFrame < leadFrames) {
         recordFrame = pumpInput(inStream, capture.data(), leadFrames, recordFrame);
     }

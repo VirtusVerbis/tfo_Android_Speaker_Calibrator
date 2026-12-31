@@ -49,9 +49,15 @@ Record device model, Android version, and whether `DynamicsProcessing` attached 
 - [ ] Toggling loudness does not change PreEQ calibration character (PostEQ + gain only)
 - [ ] M1 exit still passes
 
+### MBC (Matched makeup)
+
+- [ ] With **Louder (Matched)** makeup, hot track less harsh than with MBC fallback (Diagnostics: MBC on)
+- [ ] **Protected** makeup: no obvious compression pumping at ~40% media volume
+
 ### M3 exit (measure + deep bass)
 
-- [ ] Two back-to-back calibrations (same room, volume): midband correction within **1 dB RMSE** on shared bins (subjective OK if repeatability noisy)
+- [ ] Diagnostics shows **Active profile measure:** `aaudio` or `java` matching device capability
+- [ ] Two back-to-back calibrations (same room, volume): midband within **1 dB RMSE** (`measurement_midband_rmse_json` on saved `measurement` blobs, or subjective OK if noisy)
 - [ ] Deep bass **on**: more body; vocals still intelligible with M1 profile
 - [ ] Calibration log indicates **AAudio** when native library loaded, else Java IO
 - [ ] Repeated **Check calibration** (tuning service on, loudness on): test tones should be steady level run-to-run (loudness contour is bypassed during check)

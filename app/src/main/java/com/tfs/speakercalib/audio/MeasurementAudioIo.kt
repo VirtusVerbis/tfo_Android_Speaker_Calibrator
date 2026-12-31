@@ -20,6 +20,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.min
+import kotlin.math.pow
 
 /**
  * Synchronized playback + capture for calibration sweeps at 48 kHz.
@@ -27,6 +28,10 @@ import kotlin.math.min
 class MeasurementAudioIo(private val context: Context) {
     private val tag = "MeasurementAudioIo"
     val sampleRateHz: Int = 48_000
+
+    /** Set after each [recordWhilePlaying] or [playSpeakerWarmup]. */
+    var lastCaptureInfo: MeasurementCaptureInfo? = null
+        private set
 
     /** Prefer AAudio measurement IO when the native library loads and reports support. */
     val prefersAaudio: Boolean
@@ -76,6 +81,29 @@ class MeasurementAudioIo(private val context: Context) {
         20.0 * kotlin.math.log10(rms.coerceAtLeast(1e-9))
     }
 
+    /** Low-level playback through the measurement path to settle the driver (capture discarded). */
+    suspend fun playSpeakerWarmup(
+        durationMs: Int = WARMUP_MS_DEFAULT,
+        levelDbfs: Double = -28.0,
+    ): Unit = withContext(Dispatchers.IO) {
+        val frames = (sampleRateHz * durationMs / 1000).coerceAtLeast(sampleRateHz / 10)
+        val stereo = ShortArray(frames * CHANNELS_OUT)
+        val amp = kotlin.math.min(0.08, 10.0.pow(levelDbfs / 20.0))
+        var pink = 0.0
+        for (i in 0 until frames) {
+            pink = 0.97 * pink + 0.03 * (kotlin.random.Random.nextDouble(-1.0, 1.0))
+            val sample = (pink * amp * Short.MAX_VALUE).toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+            stereo[i * 2] = sample
+            stereo[i * 2 + 1] = sample
+        }
+        val scratch = File(context.cacheDir, "measurement/warmup.wav")
+        recordWhilePlaying(stereo, scratch, recordLeadFrames = 0, recordTailFrames = 0)
+        runCatching { scratch.delete() }
+        lastCaptureInfo = lastCaptureInfo?.copy(warmupMs = durationMs)
+    }
+
     suspend fun recordWhilePlaying(
         playbackPcm16: ShortArray,
         outputFile: File,
@@ -96,6 +124,13 @@ class MeasurementAudioIo(private val context: Context) {
                 unprocessedSupported,
             )
             if (ok) {
+                val frames = recordLeadFrames + playbackPcm16.size / CHANNELS_OUT + recordTailFrames
+                lastCaptureInfo = MeasurementCaptureInfo(
+                    backend = "aaudio",
+                    unprocessedRequested = unprocessedSupported,
+                    sampleRateHz = sampleRateHz,
+                    captureFrames = frames,
+                )
                 Log.d(tag, "Wrote capture (AAudio) ${outputFile.length()} bytes")
                 return@withContext
             }
@@ -145,6 +180,12 @@ class MeasurementAudioIo(private val context: Context) {
             audioRecord.release()
         }
         writeWav(outputFile, recordBuffer, sampleRateHz, CHANNELS_IN)
+        lastCaptureInfo = MeasurementCaptureInfo(
+            backend = "java",
+            unprocessedRequested = unprocessedSupported,
+            sampleRateHz = sampleRateHz,
+            captureFrames = totalRecordFrames,
+        )
         Log.d(tag, "Wrote capture ${outputFile.length()} bytes")
     }
 
@@ -248,6 +289,8 @@ class MeasurementAudioIo(private val context: Context) {
         private const val CHANNELS_OUT = 2
         private const val CHANNELS_IN = 1
         private const val WRITE_CHUNK_FRAMES = 1024
+        const val WARMUP_MS_DEFAULT = 400
+        const val WARMUP_ENABLED = true
 
         fun pcm16StereoFromBytes(bytes: ByteArray): ShortArray {
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)

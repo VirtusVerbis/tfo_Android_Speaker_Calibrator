@@ -200,13 +200,9 @@ class TuningForegroundService : Service() {
                 )
                 preqCutoffHz = gains.cutoffHz
                 preqGainDb = gains.gainDb
-                val corner = fitObj.optJSONObject("highpass")
-                    ?.optDouble("frequency_hz", fitObj.optDouble("highpass_hz", 120.0))
-                    ?.toFloat() ?: 120f
-                engine?.setDeepBassCornerHz(corner)
                 val qualityJson = root.optJSONObject("measurement")?.optJSONObject("quality")?.toString()
-                val deep = CalibrationBridge.deepBassStrength(effectiveFit, qualityJson)
-                engine?.setDeepBassStrength(deep.getDouble("strength").toFloat())
+                val harmonic = CalibrationBridge.deepBassHarmonicParams(effectiveFit, qualityJson)
+                engine?.setDeepBassHarmonicParams(DeepBassHarmonicParams.fromJson(harmonic))
                 val bassShelf = fitObj.optJSONObject("bass_shelf")?.optDouble("gain_db", 0.0)?.toFloat() ?: 0f
                 val linear = fitObj.optDouble("input_gain_linear", 1.0).toFloat()
                 engine?.setFitGainsForLoudness(linear, bassShelf)

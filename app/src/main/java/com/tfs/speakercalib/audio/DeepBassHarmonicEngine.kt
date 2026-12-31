@@ -6,13 +6,22 @@ import kotlin.math.min
 
 /**
  * Session-0 deep-bass enhancement. Uses [BassBoost] where the platform allows;
- * JNI supplies upstream harmonic multiplier scaling.
+ * JNI supplies bankstown-style harmonic multiplier scaling from fit parameters.
  */
 class DeepBassHarmonicEngine {
     private val tag = "DeepBassHarmonicEngine"
     private var bassBoost: BassBoost? = null
-    private var cornerHz = 120f
-    private var strengthScale = 0.65f
+    private var params = DeepBassHarmonicParams(
+        strength = 0.65f,
+        cornerHz = 120f,
+        mult = 0f,
+        floorHz = 20f,
+        ceilHz = 120f,
+        finalHpHz = 120f,
+        drive = 1.75f,
+        scale = 0.961275f,
+        amount = 1.45f,
+    )
     private val jniReady: Boolean
 
     init {
@@ -25,9 +34,15 @@ class DeepBassHarmonicEngine {
         }
     }
 
-    private external fun nativeHarmonicMult(enabled: Boolean): Double
+    private external fun nativeHarmonicMult(mult: Double): Double
 
-    private external fun nativeReferenceRms(kneeHz: Double, strength: Double): Double
+    private external fun nativeReferenceRms(
+        kneeHz: Double,
+        strength: Double,
+        drive: Double,
+        scale: Double,
+        amount: Double,
+    ): Double
 
     fun attach(sessionId: Int): Boolean {
         release()
@@ -42,37 +57,58 @@ class DeepBassHarmonicEngine {
         }
     }
 
-    fun setCornerHz(hz: Float) {
-        cornerHz = hz.coerceIn(40f, 400f)
+    fun setHarmonicParams(newParams: DeepBassHarmonicParams) {
+        params = newParams
     }
 
+    @Deprecated("Use setHarmonicParams", ReplaceWith("setHarmonicParams(...)"))
+    fun setCornerHz(hz: Float) {
+        params = params.copy(cornerHz = hz.coerceIn(40f, 400f))
+    }
+
+    @Deprecated("Use setHarmonicParams", ReplaceWith("setHarmonicParams(...)"))
     fun setStrengthScale(scale: Float) {
-        strengthScale = scale.coerceIn(0.2f, 1f)
+        params = params.copy(strength = scale.coerceIn(0.2f, 1f))
     }
 
     fun apply(enabled: Boolean) {
         val fx = bassBoost ?: return
-        if (!enabled) {
+        if (!enabled || params.mult <= 0f) {
             fx.setStrength(0)
             fx.enabled = false
             return
         }
         fx.enabled = true
-        val mult = if (jniReady) {
-            runCatching { nativeHarmonicMult(true) }.getOrDefault(1.0)
+        val multScale = if (jniReady) {
+            runCatching { nativeHarmonicMult(params.mult.toDouble()) }.getOrDefault(params.mult.toDouble())
         } else {
-            1.0
+            params.mult.toDouble()
         }
         val ref = if (jniReady) {
-            runCatching { nativeReferenceRms(cornerHz.toDouble(), strengthScale.toDouble()) }
-                .getOrDefault(0.05)
+            runCatching {
+                nativeReferenceRms(
+                    params.cornerHz.toDouble(),
+                    params.strength.toDouble(),
+                    params.drive.toDouble(),
+                    params.scale.toDouble(),
+                    params.amount.toDouble(),
+                )
+            }.getOrDefault(0.05)
         } else {
             0.05
         }
         val refGain = (0.04 / ref.coerceAtLeast(0.01)).coerceIn(0.6, 1.4)
-        val base = min(1000, (600 + (200f - cornerHz)).toInt().coerceIn(0, 1000))
-        val strength = min(1000, (base * mult * strengthScale * refGain).toInt())
+        val ceilFactor = (params.ceilHz / 120f).coerceIn(0.75f, 1.25f)
+        val base = min(1000, (600 + (200f - params.cornerHz)).toInt().coerceIn(0, 1000))
+        val strength = min(
+            1000,
+            (base * multScale * params.strength * refGain * ceilFactor).toInt(),
+        )
         fx.setStrength(strength.toShort())
+        Log.d(
+            tag,
+            "BassBoost strength=$strength mult=${params.mult} corner=${params.cornerHz} ceil=${params.ceilHz}",
+        )
     }
 
     fun release() {

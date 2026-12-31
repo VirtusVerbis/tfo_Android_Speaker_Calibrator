@@ -921,8 +921,36 @@ def loudness_contour_band_db_json(
     return json.dumps({"gain_db": gains})
 
 
+HARMONIC_DRIVE = 1.75
+HARMONIC_FLOOR_HZ = 20.0
+HARMONIC_AMOUNT = 1.45
+HARMONIC_SCALE = 0.961275
+HARMONIC_MAX_HZ = 250.0
+
+
+def _harmonic_settings(corner_hz: float) -> dict:
+    limit = float(min(HARMONIC_MAX_HZ, max(10.0, corner_hz)))
+    return {
+        "floor_hz": HARMONIC_FLOOR_HZ,
+        "ceil_hz": limit,
+        "final_hp_hz": limit,
+        "drive": HARMONIC_DRIVE,
+        "amount": HARMONIC_AMOUNT,
+        "scale": HARMONIC_SCALE,
+    }
+
+
 def deep_bass_strength_json(fit_json: str, measurement_quality_json: str | None = None) -> str:
     """Map measurement harmonics to BassBoost scale 0..1."""
+    return deep_bass_harmonic_params_json(fit_json, measurement_quality_json, deep_bass_on=True)
+
+
+def deep_bass_harmonic_params_json(
+    fit_json: str,
+    measurement_quality_json: str | None = None,
+    deep_bass_on: bool = True,
+) -> str:
+    """Bankstown-style harmonic path parameters + BassBoost strength (session-0 proxy)."""
     fit = json.loads(fit_json) if fit_json else {}
     quality = {}
     if measurement_quality_json:
@@ -948,7 +976,37 @@ def deep_bass_strength_json(fit_json: str, measurement_quality_json: str | None 
     knee_ref = max(80.0, knee_f)
     base *= min(1.0, 115.0 / knee_ref)
     base = min(0.82, max(0.22, base))
-    return json.dumps({"strength": round(base, 3), "corner_hz": knee_f})
+    harmonic = _harmonic_settings(knee_f)
+    mult = 2.0 * harmonic["scale"] * harmonic["amount"] if deep_bass_on else 0.0
+    return json.dumps({
+        "strength": round(base, 3),
+        "corner_hz": knee_f,
+        "mult": round(mult, 4),
+        **{k: round(v, 4) if isinstance(v, float) else v for k, v in harmonic.items()},
+    })
+
+
+def measurement_midband_rmse_json(measurement_a_json: str, measurement_b_json: str) -> str:
+    """RMSE (dB) of level curves between 500 Hz and 8 kHz on shared frequency bins."""
+    import numpy as np
+
+    a = json.loads(measurement_a_json)
+    b = json.loads(measurement_b_json)
+    fa = np.asarray(a.get("frequency_hz") or [], dtype=float)
+    fb = np.asarray(b.get("frequency_hz") or [], dtype=float)
+    la = np.asarray(a.get("level_dbfs") or [], dtype=float)
+    lb = np.asarray(b.get("level_dbfs") or [], dtype=float)
+    if fa.size < 3 or fb.size < 3 or la.size != fa.size or lb.size != fb.size:
+        raise ValueError("Measurements need matching frequency_hz and level_dbfs arrays")
+    if not np.allclose(fa, fb, rtol=0.0, atol=0.05):
+        la = np.interp(fb, fa, la)
+        fa = fb
+    mask = (fa >= 500.0) & (fa <= 8_000.0)
+    if mask.sum() < 3:
+        raise ValueError("Not enough bins between 500 Hz and 8 kHz")
+    diff = la[mask] - lb[mask]
+    rmse = float(np.sqrt(np.mean(diff * diff)))
+    return json.dumps({"midband_rmse_db": round(rmse, 3), "bins": int(mask.sum())})
 
 
 def check_calibration_json(profile_json: str, measurement_json: str) -> str:
