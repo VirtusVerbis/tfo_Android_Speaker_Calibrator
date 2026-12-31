@@ -29,6 +29,8 @@ data class EqualizerChartData(
     val combinedDb: FloatArray,
     val netInputGainDb: Float,
     val combinedPreviewDb: FloatArray? = null,
+    /** DP session-0 raster (what you hear), when present in chart JSON. */
+    val combinedAppliedDb: FloatArray? = null,
 ) {
     fun hasContent(): Boolean =
         frequenciesHz.size >= 2 && combinedDb.size == frequenciesHz.size && sections.isNotEmpty()
@@ -127,6 +129,7 @@ object ProfileChartDataParser {
             val root = JSONObject(json)
             val frequencies = root.getJSONArray("frequency_hz").toFloatArray()
             val combined = root.getJSONArray("combined_db").toFloatArray()
+            val applied = root.optJSONArray("combined_applied_db")?.toFloatArray()
             val net = root.getDouble("net_input_gain_db").toFloat()
             val sectionsJson = root.getJSONArray("sections")
             val sections = mutableListOf<EqualizerSection>()
@@ -150,6 +153,7 @@ object ProfileChartDataParser {
                 combinedDb = combined,
                 netInputGainDb = net,
                 combinedPreviewDb = combinedPreviewDb?.takeIf { it.size == combined.size },
+                combinedAppliedDb = applied?.takeIf { it.size == combined.size },
             )
         }.getOrNull()
     }

@@ -9,6 +9,7 @@ import com.tfs.speakercalib.data.ProfileRepository
 import com.tfs.speakercalib.dsp.CalibrationBridge
 import com.tfs.speakercalib.model.LoudnessMakeup
 import com.tfs.speakercalib.model.PlaybackTuning
+import com.tfs.speakercalib.model.ProfileSlot
 import com.tfs.speakercalib.model.SpeakerLayout
 import com.tfs.speakercalib.model.Voicing
 import kotlinx.coroutines.Dispatchers
@@ -165,7 +166,8 @@ class CalibrationSession(
             layoutKey,
             device,
         )
-        val title = "${Build.MODEL} · ${resolved.name}"
+        val layoutLabel = ProfileSlot.fromLayoutKey(layoutKey)?.segmentLabel ?: resolved.name
+        val title = "${Build.MODEL} · $layoutLabel"
         val withMeta = JSONObject(profile.toString()).apply {
             put(
                 "meta",
@@ -186,7 +188,12 @@ class CalibrationSession(
         onState: (CalibrationState) -> Unit,
     ): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            return@withContext runCheckMeasured(profileJson, layoutKey, selectedLevelDbfs, onState)
+            return@withContext runCheckMeasured(
+                profileJson,
+                layoutKey,
+                selectedLevelDbfs,
+                onState,
+            )
         } catch (t: Throwable) {
             onState(
                 CalibrationState.Failed(

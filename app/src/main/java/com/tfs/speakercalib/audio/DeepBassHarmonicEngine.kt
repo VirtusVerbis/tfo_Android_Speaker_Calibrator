@@ -27,6 +27,8 @@ class DeepBassHarmonicEngine {
 
     private external fun nativeHarmonicMult(enabled: Boolean): Double
 
+    private external fun nativeReferenceRms(kneeHz: Double, strength: Double): Double
+
     fun attach(sessionId: Int): Boolean {
         release()
         return try {
@@ -61,8 +63,15 @@ class DeepBassHarmonicEngine {
         } else {
             1.0
         }
+        val ref = if (jniReady) {
+            runCatching { nativeReferenceRms(cornerHz.toDouble(), strengthScale.toDouble()) }
+                .getOrDefault(0.05)
+        } else {
+            0.05
+        }
+        val refGain = (0.04 / ref.coerceAtLeast(0.01)).coerceIn(0.6, 1.4)
         val base = min(1000, (600 + (200f - cornerHz)).toInt().coerceIn(0, 1000))
-        val strength = min(1000, (base * mult * strengthScale).toInt())
+        val strength = min(1000, (base * mult * strengthScale * refGain).toInt())
         fx.setStrength(strength.toShort())
     }
 

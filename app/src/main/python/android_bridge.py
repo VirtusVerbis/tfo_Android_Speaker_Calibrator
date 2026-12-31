@@ -265,20 +265,21 @@ def fit_profile_json(
     layout: str = "stereo_lr",
     device_json: str | None = None,
 ) -> str:
-    from calibration_optimizer import optimize_peq
-
     measurement = json.loads(measurement_json)
     quality = measurement.get("quality") or {}
     trim_mode = _channel_trim_for_layout(layout)
     fit_payload = None
     if quality.get("accepted"):
-        fit_payload = optimize_peq(
-            measurement,
-            voicing,
-            internal_mic=True,
+        fit_payload = _optimize_from_measurement(
+            {
+                "measurement": measurement,
+                "channel_trim": trim_mode,
+            },
+            voicing=voicing,
             loudness=loudness,
             bass=bass,
             channel_trim=trim_mode,
+            playback_model="dp32",
         )
     device = json.loads(device_json) if device_json else {}
     profile = {
@@ -339,28 +340,26 @@ def chart_series_json(profile_json: str) -> str:
 
 def dp_preq_gains_json(fit_json: str, band_count: int = 32, rate_hz: int = 48_000) -> str:
     """Sample the fitted EQ chain at log-spaced band edges for DynamicsProcessing."""
-    from calibration_optimizer import chain_response
-    import numpy as np
+    from calibration_dp_playback import dp_raster_gains_db
 
     fit = json.loads(fit_json) if fit_json else {}
     if not fit:
         return json.dumps({"cutoff_hz": [], "gain_db": []})
-    edges = np.asarray(_dp_band_edges(int(band_count)), dtype=float)
-    frequencies = np.sqrt(edges[:-1] * edges[1:])
     sections = _fit_chain_sections(fit)
-    if sections:
-        response = 20.0 * np.log10(
-            np.maximum(np.abs(chain_response(sections, frequencies, rate_hz)), 1e-12)
-        )
-    else:
-        response = np.zeros_like(frequencies)
-    gains = np.clip(response, -12.0, 12.0)
+    cutoffs, gains = dp_raster_gains_db(sections, int(band_count), int(rate_hz))
     return json.dumps(
         {
-            "cutoff_hz": [round(float(f), 2) for f in edges[1:]],
+            "cutoff_hz": [round(float(f), 2) for f in cutoffs],
             "gain_db": [round(float(g), 3) for g in gains],
         }
     )
+
+
+def dp_band_edges_json(band_count: int = 32) -> str:
+    from calibration_dp_playback import dp_band_edges
+
+    edges = dp_band_edges(int(band_count))
+    return json.dumps({"edges_hz": [round(float(f), 4) for f in edges]})
 
 
 def _fit_chain_sections(fit: dict) -> list[tuple[str, float, float, float]]:
@@ -401,9 +400,9 @@ def _fit_chain_sections(fit: dict) -> list[tuple[str, float, float, float]]:
 
 
 def _dp_band_edges(band_count: int) -> list[float]:
-    lows = [20.0 * (1000.0 / 20.0) ** (i / band_count) for i in range(band_count)]
-    lows = [max(20.0, f) for f in lows]
-    return lows + [20_000.0]
+    from calibration_dp_playback import dp_band_edges
+
+    return dp_band_edges(band_count).tolist()
 
 
 def _best_mic_channel(captures) -> int:
@@ -630,22 +629,34 @@ def equalizer_chart_json(profile_json: str, bass: str, loudness: str) -> str:
 
 
 def _optimize_from_measurement(
-    profile: dict, *, voicing: str, loudness: str, bass: str, channel_trim: str = "off"
+    profile: dict,
+    *,
+    voicing: str,
+    loudness: str,
+    bass: str,
+    channel_trim: str = "off",
+    playback_model: str = "dp32",
 ):
+    from calibration_dp_playback import refine_filter_gains_for_dp
     from calibration_optimizer import optimize_peq
 
     measurement = profile.get("measurement") or {}
     quality = measurement.get("quality") or {}
     if not quality.get("accepted"):
         raise ValueError("Measurement not accepted; cannot fit or refit.")
-    return optimize_peq(
+    fit = optimize_peq(
         measurement,
         voicing,
-        internal_mic=True,
+        internal_mic=not bool(measurement.get("microphone_calibration")),
         loudness=loudness,
         bass=bass,
         channel_trim=channel_trim,
     )
+    if playback_model == "dp32":
+        fit = refine_filter_gains_for_dp(fit, measurement)
+    else:
+        fit["playback_model"] = playback_model
+    return fit
 
 
 def refit_profile_json(
@@ -727,6 +738,8 @@ def _equalizer_chart_from_fit(fit: dict, rate: int) -> str:
 
     frequencies = _equalizer_plot_frequencies()
     sections_meta = _equalizer_sections_for_fit(fit)
+    from calibration_dp_playback import dp_magnitude_on_grid, fit_chain_sections
+
     combined = np.zeros_like(frequencies)
     sections_out = []
     for section in sections_meta:
@@ -743,15 +756,16 @@ def _equalizer_chart_from_fit(fit: dict, rate: int) -> str:
     net = fit.get("net_input_gain_db")
     if net is None:
         net = -(float(fit.get("headroom_db", 1.0)))
-    return json.dumps(
-        {
-            "frequency_hz": np.round(frequencies, 3).tolist(),
-            "sections": sections_out,
-            "combined_db": np.round(combined, 3).tolist(),
-            "net_input_gain_db": round(float(net), 3),
-            "rate_hz": rate,
-        }
-    )
+    applied = dp_magnitude_on_grid(fit_chain_sections(fit), frequencies, rate)
+    payload = {
+        "frequency_hz": np.round(frequencies, 3).tolist(),
+        "sections": sections_out,
+        "combined_db": np.round(combined, 3).tolist(),
+        "combined_applied_db": np.round(applied, 3).tolist(),
+        "net_input_gain_db": round(float(net), 3),
+        "rate_hz": rate,
+    }
+    return json.dumps(payload)
 
 
 def preview_equalizer_chart_json(profile_json: str, voicing: str) -> str:
@@ -887,15 +901,16 @@ def loudness_contour_band_db_json(
     """ISO 226–style spectral tilt vs full-level reference (pragmatic shelves)."""
     import numpy as np
 
+    from calibration_dp_playback import dp_band_centers
+
     level = float(loudcomp_volume_db)
-    edges = np.asarray(_dp_band_edges(int(band_count)), dtype=float)
-    # Negative level → lift lows/mids, slight HF when very quiet (Fletcher–Munson spirit).
+    centers = dp_band_centers(int(band_count))
     depth = min(1.0, max(0.0, -level / 18.0))
     low_boost = 2.5 * depth
     mid_boost = 1.0 * depth
     hf_boost = 0.5 * depth if level < -12.0 else 0.0
     gains = []
-    for hz in edges:
+    for hz in centers:
         if hz < 120.0:
             g = low_boost
         elif hz < 2000.0:
@@ -951,6 +966,18 @@ def check_calibration_json(profile_json: str, measurement_json: str) -> str:
     quality = measurement.get("quality") or {}
     if not quality.get("accepted"):
         report["verdict"] = "inconclusive"
+    apply_flag = profile.get("check_apply_expects_session_zero", True)
+    if apply_flag:
+        notes = list(report.get("notes") or [])
+        notes.append(
+            "Check capture may not include session-0 DynamicsProcessing; model error can "
+            "reflect routing, not a bad fit."
+        )
+        report["notes"] = notes
+        if report.get("verdict") == "fail" and float(
+            (report.get("model_error_db") or {}).get("rms", 0.0)
+        ) >= 4.0:
+            report["verdict"] = "inconclusive"
     return json.dumps(report)
 
 
@@ -971,13 +998,13 @@ def improve_profile_from_check_json(profile_json: str, check_json: str) -> str:
     adjusted = dict(measurement)
     level = np.asarray(measurement["level_dbfs"], dtype=float) + residual
     adjusted["level_dbfs"] = np.round(level, 3).tolist()
-    fit_payload = optimize_peq(
-        adjusted,
-        profile.get("voicing", "neutral"),
-        internal_mic=True,
+    fit_payload = _optimize_from_measurement(
+        {"measurement": adjusted, "channel_trim": profile.get("channel_trim", "off")},
+        voicing=profile.get("voicing", "neutral"),
         loudness=profile.get("loudness", "protected"),
         bass=profile.get("bass", "normal"),
         channel_trim=profile.get("channel_trim", "off"),
+        playback_model=profile.get("fit", {}).get("playback_model", "dp32"),
     )
     profile["fit"] = fit_payload
     profile["last_check"] = check

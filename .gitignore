@@ -19,3 +19,5 @@ out/
 release/
 .kotlin/
 vendor/omarchy-speaker-calibrator/.git/
+**/__pycache__/
+*.pyc

@@ -72,11 +72,15 @@ class TuningForegroundService : Service() {
         startForegroundWithTypes()
         when (intent?.action) {
             ACTION_RELOAD_PROFILE, null -> {
+                val notifyReload = intent?.action == ACTION_RELOAD_PROFILE
                 scope.launch {
                     applyMutex.withLock {
                         syncTuningFromStore()
                         reloadProfileCoefficients()
-                        applyCurrent()
+                        val attached = applyCurrent()
+                        if (notifyReload) {
+                            sendProfileReloadBroadcast(buildProfileReloadResult(attached))
+                        }
                     }
                 }
             }
@@ -168,6 +172,11 @@ class TuningForegroundService : Service() {
                 val effectiveFit = CalibrationBridge.effectiveFitJson(raw, bass, loudness)
                 bypassLevelMatchDb = CalibrationBridge.bypassLevelMatchDb(effectiveFit).toFloat()
                 val fitObj = JSONObject(effectiveFit)
+                val trim = fitObj.optJSONObject("channel_trim")
+                engine?.setChannelTrimDb(
+                    trim?.optDouble("left_db", 0.0)?.toFloat() ?: 0f,
+                    trim?.optDouble("right_db", 0.0)?.toFloat() ?: 0f,
+                )
                 inputGainDb = fitObj.optDouble("net_input_gain_db", 0.0).toFloat()
                 val rate = root.optJSONObject("measurement")?.optInt("rate_hz", 48_000) ?: 48_000
                 val gains = CalibrationBridge.dpPreqGains(
@@ -191,7 +200,8 @@ class TuningForegroundService : Service() {
         }.onFailure { Log.e(TAG, "Failed to load profile coefficients", it) }
     }
 
-    private fun applyCurrent() {
+    private fun applyCurrent(): Boolean {
+        val attached = engine?.ensureDynamicsAttached() == true
         engine?.apply(
             tuning = tuning,
             bypassLevelMatchDb = bypassLevelMatchDb,
@@ -201,6 +211,43 @@ class TuningForegroundService : Service() {
         )
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification())
+        return attached
+    }
+
+    private data class ProfileReloadResult(val ok: Boolean, val message: String)
+
+    private suspend fun buildProfileReloadResult(dpAttached: Boolean): ProfileReloadResult {
+        val profileId = AppSettingsStore(this).activeProfileId.first()
+        if (!dpAttached) {
+            return ProfileReloadResult(
+                ok = false,
+                message = "Could not re-attach EQ (DynamicsProcessing unavailable on this route).",
+            )
+        }
+        if (profileId == null) {
+            return ProfileReloadResult(
+                ok = true,
+                message = "EQ re-attached. No active profile — enable Sound Profile on the main screen.",
+            )
+        }
+        if (profileJson == null || preqGainDb == null) {
+            return ProfileReloadResult(
+                ok = false,
+                message = "Active profile could not be loaded. Try selecting it again on the main screen.",
+            )
+        }
+        val title = profileTitle?.takeIf { it.isNotBlank() } ?: profileId
+        return ProfileReloadResult(ok = true, message = "Reloaded \"$title\" and re-attached EQ.")
+    }
+
+    private fun sendProfileReloadBroadcast(result: ProfileReloadResult) {
+        sendBroadcast(
+            Intent(ACTION_PROFILE_RELOAD_RESULT).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_RELOAD_OK, result.ok)
+                putExtra(EXTRA_RELOAD_MESSAGE, result.message)
+            },
+        )
     }
 
     override fun onDestroy() {
@@ -267,6 +314,9 @@ class TuningForegroundService : Service() {
         const val ACTION_STOP = "com.tfs.speakercalib.action.STOP"
         const val ACTION_SET_CALIBRATION_ENABLED = "com.tfs.speakercalib.action.SET_CALIBRATION"
         const val ACTION_RELOAD_PROFILE = "com.tfs.speakercalib.action.RELOAD_PROFILE"
+        const val ACTION_PROFILE_RELOAD_RESULT = "com.tfs.speakercalib.action.PROFILE_RELOAD_RESULT"
+        const val EXTRA_RELOAD_OK = "reload_ok"
+        const val EXTRA_RELOAD_MESSAGE = "reload_message"
         const val ACTION_SET_CALIBRATING = "com.tfs.speakercalib.action.SET_CALIBRATING"
         const val ACTION_APPLY_TUNING = "com.tfs.speakercalib.action.APPLY_TUNING"
         const val EXTRA_ENABLED = "enabled"

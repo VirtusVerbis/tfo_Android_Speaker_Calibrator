@@ -25,6 +25,17 @@ class CompositeApplyEngine(context: Context) : ApplyEngine {
         dynamics.setLimiterCeilingDbfs(db)
     }
 
+    fun setChannelTrimDb(left: Float, right: Float) {
+        dynamics.setChannelTrimDb(left, right)
+    }
+
+    fun ensureDynamicsAttached(): Boolean {
+        if (dynamics.attached) return true
+        return dynamics.attach().also { ok ->
+            if (ok) deepBass.attach(DynamicsProcessingEngine.SESSION_ID)
+        }
+    }
+
     fun setDeepBassCornerHz(hz: Float) {
         deepBass.setCornerHz(hz)
     }

@@ -91,16 +91,28 @@ fun EqualizerChart(
             strokeWidth = 2.2f,
             alpha = 0.95f * alpha,
         )
+        data.combinedAppliedDb?.let { applied ->
+            drawSeries(
+                data.frequenciesHz,
+                applied,
+                axis,
+                padding,
+                colors.tertiary,
+                strokeWidth = 2f,
+                dashed = true,
+                alpha = 0.9f * alpha,
+            )
+        }
         data.combinedPreviewDb?.let { preview ->
             drawSeries(
                 data.frequenciesHz,
                 preview,
                 axis,
                 padding,
-                colors.tertiary,
-                strokeWidth = 2f,
+                colors.secondary,
+                strokeWidth = 1.6f,
                 dashed = true,
-                alpha = 0.85f * alpha,
+                alpha = 0.75f * alpha,
             )
         }
 

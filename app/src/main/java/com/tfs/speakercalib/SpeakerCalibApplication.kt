@@ -1,11 +1,6 @@
 package com.tfs.speakercalib
 
-import com.chaquo.python.android.PyApplication
-import com.tfs.speakercalib.dsp.CalibrationBridge
+import android.app.Application
 
-class SpeakerCalibApplication : PyApplication() {
-    override fun onCreate() {
-        super.onCreate()
-        CalibrationBridge.markReadyAfterPlatformStart()
-    }
-}
+/** Python starts lazily via [com.tfs.speakercalib.dsp.CalibrationBridge.init]. */
+class SpeakerCalibApplication : Application()

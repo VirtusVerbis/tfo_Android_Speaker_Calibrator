@@ -26,5 +26,7 @@ enum class ProfileSlot(
 data class ProfileSlotUiState(
     val slot: ProfileSlot,
     val profileId: String?,
+    /** Locale-formatted created date (e.g. "Dec 31"). */
     val caption: String?,
+    val profileTitle: String?,
 )

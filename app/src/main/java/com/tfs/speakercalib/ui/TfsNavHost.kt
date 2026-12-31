@@ -9,6 +9,7 @@ import androidx.navigation.compose.rememberNavController
 object Routes {
     const val MAIN = "main"
     const val PROFILE_DETAILS = "profile_details"
+    const val DIAGNOSTICS = "diagnostics"
 }
 
 @Composable
@@ -17,7 +18,13 @@ fun TfsNavHost() {
     val viewModel: MainViewModel = viewModel()
     NavHost(navController = navController, startDestination = Routes.MAIN) {
         composable(Routes.MAIN) {
-            MainScreen(viewModel = viewModel)
+            MainScreen(
+                viewModel = viewModel,
+                onDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
+            )
+        }
+        composable(Routes.DIAGNOSTICS) {
+            DiagnosticsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.PROFILE_DETAILS) {
             ProfileDetailsScreen(

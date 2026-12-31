@@ -104,6 +104,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var acknowledgeProcessedMicRisk by mutableStateOf(false)
         private set
 
+    private var lastCheckVerdict: String? = null
+
+    val canImproveFromCheck: Boolean
+        get() = lastCheckVerdict == "pass" || lastCheckVerdict == "warning"
+
     val unprocessedMicSupported: Boolean
         get() = calibrationSession.unprocessedMicSupported
 
@@ -187,10 +192,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 settings.clearProfileSlotId(slot)
                 id = null
             }
-            val caption = id?.let { profiles.loadProfile(it) }?.let { profile ->
-                formatter.format(profile.createdAt)
-            }
-            ProfileSlotUiState(slot = slot, profileId = id, caption = caption)
+            val loaded = id?.let { profiles.loadProfile(it) }
+            val caption = loaded?.let { formatter.format(it.createdAt) }
+            ProfileSlotUiState(
+                slot = slot,
+                profileId = id,
+                caption = caption,
+                profileTitle = loaded?.title,
+            )
         }
         profileSlots = states
     }
@@ -222,6 +231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val raw = id?.let { profiles.loadProfile(it)?.rawJson }
         if (raw.isNullOrBlank()) {
             canRefit = false
+            lastCheckVerdict = null
             if (id == null) {
                 profileVoicing = tuning.voicing
             }
@@ -229,6 +239,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val root = JSONObject(raw)
+        lastCheckVerdict = root.optJSONObject("last_check")?.optString("verdict")
         profileVoicing = voicingFromKey(root.optString("voicing", "neutral"))
         val measurement = root.optJSONObject("measurement")
         canRefit = measurement != null &&
@@ -554,8 +565,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ?: root.optJSONObject("measurement")
                             ?.optDouble("level_dbfs")
                         ?: -20.0
-                    val report = calibrationSession.runCheck(raw, layoutKey, level) { }
-                        ?: error("Check failed")
+                    val report = calibrationSession.runCheck(
+                        raw,
+                        layoutKey,
+                        level,
+                        { },
+                    ) ?: error("Check failed")
                     val updated = root.apply { put("last_check", report) }
                     profiles.updateProfile(id, updated.toString())
                     report
@@ -564,6 +579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             TuningForegroundService.setCalibrating(ctx, false)
             checkRunning = false
             result.onSuccess { report ->
+                lastCheckVerdict = report.optString("verdict")
                 val formatted = CalibrationCheckSummary.format(report)
                 checkStatus = formatted.headline
                 checkStatusSubtext = formatted.subtext

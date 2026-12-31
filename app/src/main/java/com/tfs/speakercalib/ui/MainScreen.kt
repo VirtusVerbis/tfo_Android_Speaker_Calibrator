@@ -51,6 +51,7 @@ import com.tfs.speakercalib.model.LoudnessMakeup
 import com.tfs.speakercalib.model.ProfileSlot
 import com.tfs.speakercalib.model.SpeakerLayout
 import com.tfs.speakercalib.model.Voicing
+import com.tfs.speakercalib.ui.chart.ChartLegendEqualizer
 import com.tfs.speakercalib.ui.chart.ChartLegendMeasured
 import com.tfs.speakercalib.ui.chart.DeepBassEqualizerStrip
 import com.tfs.speakercalib.ui.chart.EqualizerChart
@@ -60,6 +61,7 @@ import com.tfs.speakercalib.ui.chart.MeasuredResponseChart
 @Composable
 fun MainScreen(
     viewModel: MainViewModel = viewModel(),
+    onDiagnostics: () -> Unit = {},
 ) {
     val permissions = buildList {
         add(Manifest.permission.RECORD_AUDIO)
@@ -163,11 +165,11 @@ fun MainScreen(
                         calibrationEnabled = viewModel.tuning.calibrationEnabled,
                     )
                     Text(
-                        "Coloured bands are individual filters; bright line is the sum. " +
-                            "Dashed line is pre-limiter gain.",
+                        "Coloured bands are individual filters; solid line is the designed sum.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    ChartLegendEqualizer()
                     DeepBassEqualizerStrip(
                         deepBassEnabled = viewModel.tuning.deepBass,
                         cornerHz = data.deepBassCornerHz,
@@ -261,7 +263,8 @@ fun MainScreen(
                 }
                 OutlinedButton(
                     onClick = { viewModel.improveFromLastCheck() },
-                    enabled = !viewModel.checkRunning && !calibrating,
+                    enabled = viewModel.canImproveFromCheck &&
+                        !viewModel.checkRunning && !calibrating,
                 ) {
                     Text("Improve from check")
                 }
@@ -278,6 +281,9 @@ fun MainScreen(
                     }
                 }
             }
+        }
+        OutlinedButton(onClick = onDiagnostics, modifier = Modifier.fillMaxWidth()) {
+            Text("Diagnostics")
         }
     }
 }
@@ -417,8 +423,12 @@ private fun PlayingCalibrationSlots(
     }
     val activeSlot = slots.find { it.profileId != null && it.profileId == activeProfileId }
     val hint = when {
-        activeSlot?.caption != null ->
-            "${activeSlot.slot.segmentLabel} · saved ${activeSlot.caption}"
+        activeSlot != null && activeSlot.caption != null -> {
+            buildList {
+                add("${activeSlot.slot.segmentLabel} · saved ${activeSlot.caption}")
+                activeSlot.profileTitle?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.joinToString(" · ")
+        }
         slots.none { it.profileId != null } ->
             "No calibrations saved yet."
         else ->

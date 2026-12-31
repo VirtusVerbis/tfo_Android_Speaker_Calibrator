@@ -41,7 +41,7 @@ Use this document to resume work in the IDE. Update checkboxes and the **Current
 | [x] | `android_bridge`: variants, refit, preview, loudness_apply |
 | [x] | Playback tuning persisted in DataStore |
 | [x] | First successful `assembleDebug` (SDK + CMake deep_bass JNI) |
-| [ ] | End-to-end measure → fit → apply → audible A/B (device test) |
+| [ ] | End-to-end measure → fit → apply → audible A/B (device test — see [`DEVICE_QA.md`](DEVICE_QA.md)) |
 
 **Current phase:** Phase 2 + partial 4–6 landed; device QA for toggles/charts/refit.
 
@@ -261,6 +261,24 @@ Design constraint for all phases: the app should be **quiet at idle** while the 
 ```
 
 Store **machine-level** toggles (`deepBass`, `loudnessCompensation`, makeup shortcut) in DataStore separately from per-profile files (matches Omarchy: toggles persist across profile switches).
+
+---
+
+## Fidelity track (F0–F6)
+
+See [`docs/FIDELITY.md`](FIDELITY.md) and [`docs/DEVICE_QA.md`](DEVICE_QA.md).
+
+| Phase | Focus | Status |
+|-------|--------|--------|
+| F0 | Designed vs applied charts, `FIDELITY.md`, band-edge parity test | Landed |
+| F1 | Level search, ambient gate, UNPROCESSED UX, mic cal path, lazy Python | Landed (AAudio native optional later) |
+| F2 | `calibration_dp_playback.py`, dp32 refit, PreEQ/PostEQ split, channel trim | Landed |
+| F3 | Check/improve UX, ProfileDetails last check, inconclusive when session-0 mismatch | Landed |
+| F4 | bankstown reference in `deep_bass.cpp`, proxy BassBoost tuning | Landed |
+| F5 | Contour band fix, volume broadcast + poll, limiter profiles by makeup | Landed |
+| F6 | Diagnostics screen, FGS re-attach | Landed |
+
+**Gate:** complete [`DEVICE_QA.md`](DEVICE_QA.md) on hardware before claiming audible sign-off.
 
 ---
 

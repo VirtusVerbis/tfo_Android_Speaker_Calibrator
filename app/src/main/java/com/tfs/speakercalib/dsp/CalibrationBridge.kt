@@ -13,10 +13,6 @@ import java.util.concurrent.TimeUnit
 object CalibrationBridge {
     private val startLock = Any()
 
-    fun markReadyAfterPlatformStart() {
-        check(Python.isStarted()) { "PyApplication did not start Python" }
-    }
-
     fun init(context: Context) {
         if (Python.isStarted()) return
         val appContext = context.applicationContext
@@ -131,6 +127,9 @@ object CalibrationBridge {
             layoutKey,
         ).toString(),
     )
+
+    fun dpBandEdgesJson(bandCount: Int): JSONObject =
+        JSONObject(module().callAttr("dp_band_edges_json", bandCount).toString())
 
     fun fitProfile(
         measurement: JSONObject,

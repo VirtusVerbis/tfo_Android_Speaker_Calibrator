@@ -1,7 +1,12 @@
 package com.tfs.speakercalib.audio
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import android.os.Handler
 import android.os.Looper
 import com.tfs.speakercalib.dsp.CalibrationBridge
@@ -27,6 +32,7 @@ class VolumeLoudnessController(
     private var listening = false
     private var loudnessCompensationOn = false
     private var volumePollActive = false
+    private var volumeReceiverRegistered = false
     private var inputGainLinear = 1f
     private var bassShelfNominalDb = 0f
     private var calibrating = false
@@ -204,8 +210,43 @@ class VolumeLoudnessController(
         volumePollActive = active
         handler.removeCallbacks(pollRunnable)
         if (active) {
+            registerVolumeReceiver()
             handler.post(pollRunnable)
+        } else {
+            unregisterVolumeReceiver()
         }
+    }
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != VOLUME_CHANGED_ACTION) return
+            val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            if (stream != AudioManager.STREAM_MUSIC) return
+            refresh(force = true)
+        }
+    }
+
+    private fun registerVolumeReceiver() {
+        if (volumeReceiverRegistered) return
+        val filter = IntentFilter(VOLUME_CHANGED_ACTION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.registerReceiver(
+                context.applicationContext,
+                volumeReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.applicationContext.registerReceiver(volumeReceiver, filter)
+        }
+        volumeReceiverRegistered = true
+    }
+
+    private fun unregisterVolumeReceiver() {
+        if (!volumeReceiverRegistered) return
+        runCatching { context.applicationContext.unregisterReceiver(volumeReceiver) }
+        volumeReceiverRegistered = false
     }
 
     private val pollRunnable = object : Runnable {
@@ -219,6 +260,9 @@ class VolumeLoudnessController(
 
     companion object {
         private const val RAMP_INTERVAL_MS = 20L
-        private const val POLL_INTERVAL_MS = 250L
+        /** Fallback poll when broadcast volume intents are sparse on some OEMs. */
+        private const val POLL_INTERVAL_MS = 800L
+        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
     }
 }

@@ -31,6 +31,7 @@ import com.tfs.speakercalib.ui.chart.MeasuredResponseChart
 import com.tfs.speakercalib.ui.chart.ProfileChartData
 import com.tfs.speakercalib.dsp.CalibrationBridge
 import com.tfs.speakercalib.ui.chart.ProfileChartDataParser
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,6 +41,7 @@ fun ProfileDetailsScreen(
 ) {
     var chartData by remember { mutableStateOf<ProfileChartData?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var lastCheckSummary by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(
         viewModel.tuning.fullerBass,
@@ -59,6 +61,11 @@ fun ProfileDetailsScreen(
             val eqJson = CalibrationBridge.equalizerChartJson(raw, bass, loudness)
             val equalizer = ProfileChartDataParser.parseEqualizer(eqJson)
             chartData = base?.copy(equalizer = equalizer)
+            lastCheckSummary = JSONObject(raw).optJSONObject("last_check")?.let { check ->
+                CalibrationCheckSummary.format(check).let { formatted ->
+                    listOfNotNull(formatted.headline, formatted.subtext).joinToString("\n")
+                }
+            }
             if (chartData == null) {
                 loadError = "Could not read chart data from this profile."
             }
@@ -90,6 +97,10 @@ fun ProfileDetailsScreen(
                 chartData == null -> Text("Loading…", style = MaterialTheme.typography.bodySmall)
                 else -> {
                     val data = chartData!!
+                    lastCheckSummary?.let { summary ->
+                        Text("Last check", style = MaterialTheme.typography.titleSmall)
+                        Text(summary, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (!viewModel.tuning.calibrationEnabled) {
                         Text(
                             "Calibration is off — charts show the stored profile; audio is " +

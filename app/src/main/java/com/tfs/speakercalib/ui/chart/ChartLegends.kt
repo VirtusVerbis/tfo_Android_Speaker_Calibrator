@@ -31,6 +31,16 @@ fun ChartLegendMeasured() {
 }
 
 @Composable
+fun ChartLegendEqualizer() {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "Solid: designed correction (biquad sum) · Dashed: applied on device (32-band DP)",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
 fun DeepBassEqualizerStrip(
     deepBassEnabled: Boolean,
     cornerHz: Float,

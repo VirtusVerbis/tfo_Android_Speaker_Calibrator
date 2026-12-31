@@ -28,6 +28,9 @@ class MeasurementAudioIo(private val context: Context) {
     private val tag = "MeasurementAudioIo"
     val sampleRateHz: Int = 48_000
 
+    /** When a native AAudio path is added, flip to prefer it over AudioTrack/AudioRecord. */
+    val prefersAaudio: Boolean = false
+
     val unprocessedSupported: Boolean
         get() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
