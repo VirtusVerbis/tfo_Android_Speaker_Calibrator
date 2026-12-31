@@ -1,4 +1,4 @@
-# TFS Android Speaker Calibrator
+# tfo Android Speaker Calibrator
 
 Sideloaded Android port of [omarchy-speaker-calibrator](https://github.com/thefreshoffice/omarchy-speaker-calibrator): measure the device speaker(s) with the built-in microphone, fit a protective parametric EQ, and apply it system-wide via a foreground service (no root).
 
