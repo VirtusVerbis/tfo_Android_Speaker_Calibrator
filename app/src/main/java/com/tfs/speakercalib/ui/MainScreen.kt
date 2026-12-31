@@ -4,6 +4,10 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -175,78 +183,9 @@ fun MainScreen(
             }
         }
 
-        Text("Sound profile", style = MaterialTheme.typography.titleMedium)
-        ToggleRow("Calibration", viewModel.tuning.calibrationEnabled) {
-            viewModel.updateTuning { copy(calibrationEnabled = it) }
-        }
-        ToggleRow("Fuller bass", viewModel.tuning.fullerBass) {
-            viewModel.updateTuning { copy(fullerBass = it) }
-        }
-        ToggleRow("Deep bass", viewModel.tuning.deepBass) {
-            viewModel.updateTuning { copy(deepBass = it) }
-        }
-        ToggleRow("Loudness", viewModel.tuning.loudnessCompensation) {
-            viewModel.updateTuning { copy(loudnessCompensation = it) }
-        }
-        MakeupPicker(
-            makeup = viewModel.tuning.loudnessMakeup,
-            onSelected = { mode ->
-                viewModel.updateTuning { copy(loudnessMakeup = mode) }
-            },
-        )
-        Text(
-            "Adjust louder mode anytime after a profile exists.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        SoundProfileCollapsibleSection(viewModel)
 
-        Text("Tune voicing", style = MaterialTheme.typography.titleMedium)
-        VoicingPicker(
-            voicing = viewModel.tuning.voicing,
-            onSelected = { viewModel.updateVoicingOnly(it) },
-        )
-        Text(
-            "Shapes the EQ target. Not instant like the switches above—tap Refit after " +
-                "changing, or set before Calibrate.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val refitting = viewModel.refitState is MainViewModel.RefitState.Running
         val calibrating = viewModel.calibrationState is CalibrationState.Running
-        OutlinedButton(
-            onClick = { viewModel.refitVoicing() },
-            enabled = viewModel.refitPending && !refitting && !calibrating,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (refitting) "Refitting…" else "Refit with these settings")
-        }
-        Text(
-            "Re-fits your last measurement. No new sweeps.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (refitting) {
-            Text(
-                "Fitting voicing — usually under a minute. Chart preview is paused until this finishes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        when (val refit = viewModel.refitState) {
-            is MainViewModel.RefitState.Failed -> Text(
-                refit.message,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            else -> Unit
-        }
-        if (!viewModel.canRefit && viewModel.activeProfileId != null) {
-            Text(
-                "Voicing changes apply on the next calibration.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
 
         PlayingCalibrationSlots(
             slots = viewModel.profileSlots,
@@ -337,6 +276,106 @@ fun MainScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoundProfileCollapsibleSection(viewModel: MainViewModel) {
+    var expanded by remember { mutableStateOf(false) }
+    val refitting = viewModel.refitState is MainViewModel.RefitState.Running
+    val calibrating = viewModel.calibrationState is CalibrationState.Running
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Sound profile", style = MaterialTheme.typography.titleMedium)
+            Icon(
+                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(),
+            exit = shrinkVertically(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ToggleRow("Calibration", viewModel.tuning.calibrationEnabled) {
+                    viewModel.updateTuning { copy(calibrationEnabled = it) }
+                }
+                ToggleRow("Fuller bass", viewModel.tuning.fullerBass) {
+                    viewModel.updateTuning { copy(fullerBass = it) }
+                }
+                ToggleRow("Deep bass", viewModel.tuning.deepBass) {
+                    viewModel.updateTuning { copy(deepBass = it) }
+                }
+                ToggleRow("Loudness", viewModel.tuning.loudnessCompensation) {
+                    viewModel.updateTuning { copy(loudnessCompensation = it) }
+                }
+                MakeupPicker(
+                    makeup = viewModel.tuning.loudnessMakeup,
+                    onSelected = { mode ->
+                        viewModel.updateTuning { copy(loudnessMakeup = mode) }
+                    },
+                )
+                Text(
+                    "Adjust louder mode anytime after a profile exists.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Text("Tune voicing", style = MaterialTheme.typography.titleMedium)
+                VoicingPicker(
+                    voicing = viewModel.tuning.voicing,
+                    onSelected = { viewModel.updateVoicingOnly(it) },
+                )
+                Text(
+                    "Shapes the EQ target. Not instant like the switches above—tap Refit after " +
+                        "changing, or set before Calibrate.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { viewModel.refitVoicing() },
+                    enabled = viewModel.refitPending && !refitting && !calibrating,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (refitting) "Refitting…" else "Refit with these settings")
+                }
+                Text(
+                    "Re-fits your last measurement. No new sweeps.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (refitting) {
+                    Text(
+                        "Fitting voicing — usually under a minute. Chart preview is paused until this finishes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                when (val refit = viewModel.refitState) {
+                    is MainViewModel.RefitState.Failed -> Text(
+                        refit.message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    else -> Unit
+                }
+                if (!viewModel.canRefit && viewModel.activeProfileId != null) {
+                    Text(
+                        "Voicing changes apply on the next calibration.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
