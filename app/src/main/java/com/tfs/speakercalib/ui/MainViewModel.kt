@@ -104,6 +104,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var acknowledgeProcessedMicRisk by mutableStateOf(false)
         private set
 
+    /** Louder (makeup) stored in the active profile JSON (`loudness` field). */
+    var profileSavedLoudnessMakeup by mutableStateOf<LoudnessMakeup?>(null)
+        private set
+
+    var makeupSaveMessage by mutableStateOf<String?>(null)
+        private set
+
+    val makeupDirtyForProfile: Boolean
+        get() = activeProfileId != null &&
+            profileSavedLoudnessMakeup != null &&
+            tuning.loudnessMakeup != profileSavedLoudnessMakeup
+
     private var lastCheckVerdict: String? = null
 
     val canImproveFromCheck: Boolean
@@ -232,6 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (raw.isNullOrBlank()) {
             canRefit = false
             lastCheckVerdict = null
+            profileSavedLoudnessMakeup = null
             if (id == null) {
                 profileVoicing = tuning.voicing
             }
@@ -239,6 +252,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val root = JSONObject(raw)
+        profileSavedLoudnessMakeup = loudnessMakeupFromKey(root.optString("loudness", "protected"))
         lastCheckVerdict = root.optJSONObject("last_check")?.optString("verdict")
         profileVoicing = voicingFromKey(root.optString("voicing", "neutral"))
         val measurement = root.optJSONObject("measurement")
@@ -251,13 +265,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveMakeupToProfile() {
+        val id = activeProfileId ?: return
+        viewModelScope.launch {
+            makeupSaveMessage = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = profiles.loadProfile(id)?.rawJson ?: error("Profile missing")
+                    val root = JSONObject(raw)
+                    val key = tuning.loudnessMakeup.toUpstreamKey()
+                    root.put("loudness", key)
+                    profiles.updateProfile(id, root.toString()) ?: error("Could not save profile")
+                }
+            }
+            result.onSuccess {
+                profileSavedLoudnessMakeup = tuning.loudnessMakeup
+                profileRevision++
+                optionsAdoptedFor = optionsAdoptKey(id)
+                makeupSaveMessage = "Makeup saved to this profile (${tuning.loudnessMakeup.name})."
+                if (serviceRunning) {
+                    TuningForegroundService.reloadProfile(getApplication())
+                }
+                refreshCharts()
+            }.onFailure {
+                makeupSaveMessage = it.message ?: "Could not save makeup to profile"
+            }
+        }
+    }
+
     private suspend fun adoptOptionsFromProfile(root: JSONObject) {
         val bassFull = root.optString("bass", "normal") == "full"
-        val loudness = when (root.optString("loudness", "protected")) {
-            "balanced" -> LoudnessMakeup.Balanced
-            "matched" -> LoudnessMakeup.Matched
-            else -> LoudnessMakeup.Protected
-        }
+        val loudness = loudnessMakeupFromKey(root.optString("loudness", "protected"))
         val voicing = voicingFromKey(root.optString("voicing", "neutral"))
         val next = tuning.copy(
             fullerBass = bassFull,
@@ -274,6 +312,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun voicingFromKey(key: String): Voicing = when (key) {
         "warm" -> Voicing.Warm
         else -> Voicing.Neutral
+    }
+
+    private fun loudnessMakeupFromKey(key: String): LoudnessMakeup = when (key) {
+        "balanced" -> LoudnessMakeup.Balanced
+        "matched" -> LoudnessMakeup.Matched
+        else -> LoudnessMakeup.Protected
     }
 
     suspend fun loadActiveProfileRaw(): String? = withContext(Dispatchers.IO) {
@@ -396,7 +440,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTuning(block: PlaybackTuning.() -> PlaybackTuning) {
+        val previous = tuning
         tuning = tuning.block()
+        if (previous.loudnessMakeup != tuning.loudnessMakeup) {
+            makeupSaveMessage = null
+        }
         viewModelScope.launch {
             settings.setPlaybackTuning(tuning)
             if (serviceRunning) {
@@ -514,8 +562,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!serviceRunning) {
                     startService()
                 }
-                TuningForegroundService.setCalibrating(ctx, true)
-                kotlinx.coroutines.delay(150)
+                TuningForegroundService.setCalibratingAndWait(ctx, true)
                 val manual = if (layout == SpeakerLayout.Auto) autoManualPick else null
                 val profileId = calibrationSession.run(
                     layout,
@@ -537,7 +584,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshProfileSlots()
                 }
             } finally {
-                TuningForegroundService.setCalibrating(ctx, false)
+                runCatching { TuningForegroundService.setCalibratingAndWait(ctx, false) }
             }
         }
     }
@@ -552,7 +599,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             checkStatus = null
             checkStatusSubtext = null
             val ctx = getApplication<Application>()
-            TuningForegroundService.setCalibrating(ctx, true)
+            if (serviceRunning) {
+                TuningForegroundService.setCalibratingAndWait(ctx, true)
+            } else {
+                TuningForegroundService.setCalibrating(ctx, true)
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     CalibrationBridge.init(ctx)
@@ -576,7 +627,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     report
                 }
             }
-            TuningForegroundService.setCalibrating(ctx, false)
+            if (serviceRunning) {
+                TuningForegroundService.setCalibratingAndWait(ctx, false)
+            } else {
+                TuningForegroundService.setCalibrating(ctx, false)
+            }
             checkRunning = false
             result.onSuccess { report ->
                 lastCheckVerdict = report.optString("verdict")

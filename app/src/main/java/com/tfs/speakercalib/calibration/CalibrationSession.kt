@@ -105,7 +105,8 @@ class CalibrationSession(
         val levelSearch = LevelSearchRunner(audio, workDir).run()
         val selectedLevel = levelSearch.getDouble("selected_level_dbfs")
 
-        onState(CalibrationState.Running("Playing measurement sweeps…"))
+        val ioPath = if (audio.prefersAaudio) "AAudio" else "Java AudioTrack/Record"
+        onState(CalibrationState.Running("Playing measurement sweeps ($ioPath)…"))
         val constants = CalibrationBridge.measurementConstants()
         val rate = constants.getInt("rate_hz")
         val recordLead = constants.getDouble("record_lead_seconds")

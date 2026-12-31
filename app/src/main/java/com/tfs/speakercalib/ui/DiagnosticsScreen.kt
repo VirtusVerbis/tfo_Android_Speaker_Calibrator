@@ -90,6 +90,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             "Device ${Build.MANUFACTURER} ${Build.MODEL}",
             "UNPROCESSED mic: ${io.unprocessedSupported}",
+            "Measurement IO: ${if (io.prefersAaudio) "AAudio (native)" else "Java AudioTrack/Record"}",
             "Audio route (first output): $route",
             "DynamicsProcessing attach: ${if (dpProbe) "OK" else "FAILED"}",
             "Python: $python",

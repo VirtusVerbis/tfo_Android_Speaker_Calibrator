@@ -738,7 +738,7 @@ def _equalizer_chart_from_fit(fit: dict, rate: int) -> str:
 
     frequencies = _equalizer_plot_frequencies()
     sections_meta = _equalizer_sections_for_fit(fit)
-    from calibration_dp_playback import dp_magnitude_on_grid, fit_chain_sections
+    from calibration_dp_playback import dp_applied_curve_for_fit
 
     combined = np.zeros_like(frequencies)
     sections_out = []
@@ -756,7 +756,7 @@ def _equalizer_chart_from_fit(fit: dict, rate: int) -> str:
     net = fit.get("net_input_gain_db")
     if net is None:
         net = -(float(fit.get("headroom_db", 1.0)))
-    applied = dp_magnitude_on_grid(fit_chain_sections(fit), frequencies, rate)
+    applied = dp_applied_curve_for_fit(fit, frequencies, rate)
     payload = {
         "frequency_hz": np.round(frequencies, 3).tolist(),
         "sections": sections_out,
@@ -906,9 +906,9 @@ def loudness_contour_band_db_json(
     level = float(loudcomp_volume_db)
     centers = dp_band_centers(int(band_count))
     depth = min(1.0, max(0.0, -level / 18.0))
-    low_boost = 2.5 * depth
-    mid_boost = 1.0 * depth
-    hf_boost = 0.5 * depth if level < -12.0 else 0.0
+    low_boost = 2.8 * depth
+    mid_boost = 1.35 * depth
+    hf_boost = 0.65 * depth if level < -12.0 else 0.25 * depth
     gains = []
     for hz in centers:
         if hz < 120.0:
@@ -930,18 +930,25 @@ def deep_bass_strength_json(fit_json: str, measurement_quality_json: str | None 
     residual = (quality.get("metrics") or quality).get("worst_harmonic_residual_db")
     if residual is None:
         residual = quality.get("worst_harmonic_residual_db")
-    base = 0.65
+    base = 0.62
     if residual is not None:
-        # Hotter harmonic residual → gentler enhancement.
         res = float(residual)
         if res > -12.0:
-            base *= 0.5
+            base *= 0.45
+        elif res > -20.0:
+            base *= 0.65
         elif res > -25.0:
-            base *= 0.75
+            base *= 0.8
     knee = (fit.get("highpass") or {}).get("frequency_hz") or fit.get("highpass_hz", 120.0)
-    if float(knee) > 150.0:
-        base *= 0.85
-    return json.dumps({"strength": round(min(1.0, max(0.2, base)), 3), "corner_hz": float(knee)})
+    knee_f = float(knee)
+    if knee_f > 150.0:
+        base *= 0.8
+    elif knee_f < 100.0:
+        base *= 1.05
+    knee_ref = max(80.0, knee_f)
+    base *= min(1.0, 115.0 / knee_ref)
+    base = min(0.82, max(0.22, base))
+    return json.dumps({"strength": round(base, 3), "corner_hz": knee_f})
 
 
 def check_calibration_json(profile_json: str, measurement_json: str) -> str:
@@ -949,7 +956,15 @@ def check_calibration_json(profile_json: str, measurement_json: str) -> str:
 
     profile = json.loads(profile_json)
     measurement = json.loads(measurement_json)
-    fit = profile.get("fit") or {}
+    fit = dict(profile.get("fit") or {})
+    if str(fit.get("playback_model", "")).startswith("dp32") and not fit.get(
+        "predicted_response_applied_db"
+    ):
+        ref_meas = profile.get("measurement")
+        if ref_meas:
+            from calibration_dp_playback import refresh_fit_applied_curves
+
+            fit = refresh_fit_applied_curves(fit, ref_meas)
     frequencies = measurement.get("frequency_hz") or []
     level = measurement.get("level_dbfs") or []
     channels = measurement.get("channels", [])
@@ -974,9 +989,12 @@ def check_calibration_json(profile_json: str, measurement_json: str) -> str:
             "reflect routing, not a bad fit."
         )
         report["notes"] = notes
-        if report.get("verdict") == "fail" and float(
-            (report.get("model_error_db") or {}).get("rms", 0.0)
-        ) >= 4.0:
+        # Large model error on the ideal biquad curve often means routing, not a bad fit.
+        if (
+            report.get("model_reference") == "biquad"
+            and report.get("verdict") == "fail"
+            and float((report.get("model_error_db") or {}).get("rms", 0.0)) >= 4.0
+        ):
             report["verdict"] = "inconclusive"
     return json.dumps(report)
 

@@ -25,9 +25,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
+import kotlin.coroutines.resume
 import org.json.JSONObject
 
 class TuningForegroundService : Service() {
@@ -105,7 +111,15 @@ class TuningForegroundService : Service() {
                     }
                 }
             }
-            ACTION_SET_CALIBRATING -> applyCurrent()
+            ACTION_SET_CALIBRATING -> {
+                val calFlag = calibrating
+                scope.launch {
+                    applyMutex.withLock {
+                        applyCurrent()
+                        sendMeasurementDspAppliedBroadcast(calFlag)
+                    }
+                }
+            }
             else -> applyCurrent()
         }
         return START_STICKY
@@ -250,6 +264,15 @@ class TuningForegroundService : Service() {
         )
     }
 
+    private fun sendMeasurementDspAppliedBroadcast(calibratingFlag: Boolean) {
+        sendBroadcast(
+            Intent(ACTION_MEASUREMENT_DSP_APPLIED).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_CALIBRATING, calibratingFlag)
+            },
+        )
+    }
+
     override fun onDestroy() {
         scope.cancel()
         engine?.release()
@@ -318,6 +341,8 @@ class TuningForegroundService : Service() {
         const val EXTRA_RELOAD_OK = "reload_ok"
         const val EXTRA_RELOAD_MESSAGE = "reload_message"
         const val ACTION_SET_CALIBRATING = "com.tfs.speakercalib.action.SET_CALIBRATING"
+        const val ACTION_MEASUREMENT_DSP_APPLIED =
+            "com.tfs.speakercalib.action.MEASUREMENT_DSP_APPLIED"
         const val ACTION_APPLY_TUNING = "com.tfs.speakercalib.action.APPLY_TUNING"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_CALIBRATING = "calibrating"
@@ -330,6 +355,7 @@ class TuningForegroundService : Service() {
         private const val TAG = "TuningForegroundService"
         private const val CHANNEL_ID = "tuning"
         private const val NOTIFICATION_ID = 1
+        private const val MEASUREMENT_DSP_WAIT_MS = 3_000L
 
         fun start(context: Context) {
             val intent = Intent(context, TuningForegroundService::class.java)
@@ -369,6 +395,38 @@ class TuningForegroundService : Service() {
             send(context) {
                 action = ACTION_SET_CALIBRATING
                 putExtra(EXTRA_CALIBRATING, calibrating)
+            }
+        }
+
+        /**
+         * Wait until session-0 DSP is in measurement mode (loudness contour off for checks/cals).
+         * No-op with timeout if the tuning service is not running.
+         */
+        suspend fun setCalibratingAndWait(context: Context, calibrating: Boolean) {
+            withTimeout(MEASUREMENT_DSP_WAIT_MS) {
+                suspendCancellableCoroutine { cont ->
+                    val app = context.applicationContext
+                    val receiver = object : BroadcastReceiver() {
+                        override fun onReceive(c: Context?, intent: Intent?) {
+                            if (intent?.action != ACTION_MEASUREMENT_DSP_APPLIED) return
+                            if (intent.getBooleanExtra(EXTRA_CALIBRATING, !calibrating) != calibrating) {
+                                return
+                            }
+                            runCatching { app.unregisterReceiver(this) }
+                            cont.resume(Unit)
+                        }
+                    }
+                    ContextCompat.registerReceiver(
+                        app,
+                        receiver,
+                        IntentFilter(ACTION_MEASUREMENT_DSP_APPLIED),
+                        ContextCompat.RECEIVER_NOT_EXPORTED,
+                    )
+                    cont.invokeOnCancellation {
+                        runCatching { app.unregisterReceiver(receiver) }
+                    }
+                    setCalibrating(context, calibrating)
+                }
             }
         }
 

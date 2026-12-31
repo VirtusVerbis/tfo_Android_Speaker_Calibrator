@@ -237,6 +237,12 @@ fun MainScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Text(
+            "Louder (makeup) under Sound profile is stored in the new profile—set it before " +
+                "calibrating, or save it to an existing profile after.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Button(
             onClick = { viewModel.calibrate() },
             enabled = viewModel.layoutReady && !calibrating,
@@ -332,8 +338,37 @@ private fun SoundProfileCollapsibleSection(viewModel: MainViewModel) {
                         viewModel.updateTuning { copy(loudnessMakeup = mode) }
                     },
                 )
+                if (viewModel.activeProfileId != null) {
+                    if (viewModel.makeupDirtyForProfile) {
+                        OutlinedButton(
+                            onClick = { viewModel.saveMakeupToProfile() },
+                            enabled = !refitting && !calibrating,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Save makeup to profile")
+                        }
+                    } else {
+                        Text(
+                            "Makeup matches saved profile",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                viewModel.makeupSaveMessage?.let { msg ->
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (msg.startsWith("Makeup saved")) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                }
                 Text(
-                    "Adjust louder mode anytime after a profile exists.",
+                    "Live adjustment uses the picker; save writes Louder (makeup) into this " +
+                        "profile so slot changes and restarts keep your choice. No new sweeps.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -28,8 +28,9 @@ class MeasurementAudioIo(private val context: Context) {
     private val tag = "MeasurementAudioIo"
     val sampleRateHz: Int = 48_000
 
-    /** When a native AAudio path is added, flip to prefer it over AudioTrack/AudioRecord. */
-    val prefersAaudio: Boolean = false
+    /** Prefer AAudio measurement IO when the native library loads and reports support. */
+    val prefersAaudio: Boolean
+        get() = MeasurementIoNative.isSupported
 
     val unprocessedSupported: Boolean
         get() {
@@ -84,6 +85,21 @@ class MeasurementAudioIo(private val context: Context) {
         require(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED) {
             "RECORD_AUDIO not granted"
+        }
+        if (prefersAaudio) {
+            val ok = MeasurementIoNative.recordWhilePlaying(
+                playbackPcm16,
+                outputFile,
+                recordLeadFrames,
+                recordTailFrames,
+                sampleRateHz,
+                unprocessedSupported,
+            )
+            if (ok) {
+                Log.d(tag, "Wrote capture (AAudio) ${outputFile.length()} bytes")
+                return@withContext
+            }
+            Log.w(tag, "AAudio capture failed; falling back to Java IO")
         }
         val totalRecordFrames = recordLeadFrames + playbackPcm16.size / CHANNELS_OUT + recordTailFrames
         val recordBuffer = ShortArray(totalRecordFrames * CHANNELS_IN)

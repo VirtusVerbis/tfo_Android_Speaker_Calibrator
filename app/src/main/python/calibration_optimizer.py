@@ -320,6 +320,15 @@ def heard_response_db(frequencies, level_db, correction_db) -> np.ndarray:
     )
 
 
+def _verification_predicted_curve(fit: dict) -> tuple[list | np.ndarray, str]:
+    """Prediction the check should hear: DP-applied on Android dp32, else ideal biquad."""
+    model = str(fit.get("playback_model", ""))
+    applied = fit.get("predicted_response_applied_db")
+    if model.startswith("dp32") and applied:
+        return applied, "dp_applied"
+    return fit["predicted_response_db"], "biquad"
+
+
 def verification_report(
     frequencies: np.ndarray,
     verified_db: np.ndarray,
@@ -343,7 +352,8 @@ def verification_report(
             np.log(frequencies), np.log(fit_frequencies), np.asarray(values, dtype=float)
         )
 
-    predicted = onto_grid(fit["predicted_response_db"])
+    predicted_values, model_reference = _verification_predicted_curve(fit)
+    predicted = onto_grid(predicted_values)
     original = onto_grid(fit["measured_smoothed_db"])
     target = onto_grid(fit["target"]["aligned_db"])
     # Smoothed exactly as the curve it is compared against was.
@@ -423,6 +433,7 @@ def verification_report(
     return {
         "verdict": verdict,
         "notes": notes,
+        "model_reference": model_reference,
         "analysis_band_hz": [round(floor_hz, 1), 10_000.0],
         "usable": trusted.tolist(),
         "uncertainty_db": np.round(uncertainty, 3).tolist(),

@@ -26,6 +26,7 @@ class CalibrationCheckSummaryTest {
         assertTrue(formatted.subtext!!.contains("5.5"))
         assertTrue(formatted.subtext.contains("2.1"))
         assertTrue(formatted.subtext!!.contains("session-0"))
+        assertTrue(formatted.subtext!!.contains("Pass if ≤ 2 dB from plan"))
     }
 
     @Test

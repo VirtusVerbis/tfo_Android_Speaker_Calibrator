@@ -12,9 +12,11 @@ The bridge samples the designed chain magnitude at band centers, clips to ±12 d
 
 **You hear the applied (DP) curve**, not the ideal biquad sum. Charts show both traces when available.
 
+The **dashed** equalizer trace models **stacked lowshelves** at each PreEQ band cutoff (`dp_shelf_cascade_magnitude_db`), not log interpolation between band centers. Legacy interpolation (`dp_magnitude_on_grid`) remains for tests only.
+
 ## DP-aware fitting
 
-New profiles default to `playback_model: dp32`: after the ideal fit, filter gains are refined so error is minimized against **DP-rasterized** magnitude (`refine_filter_gains_for_dp`).
+New profiles default to `playback_model: dp32`: after the ideal fit, filter gains are refined so error is minimized against the **cascade** magnitude (`refine_filter_gains_for_dp`). After refine, `loudness_loss_db` and `net_input_gain_db` are updated from the applied curve so calibration off/on level match stays honest.
 
 ## Loudness
 
@@ -28,8 +30,8 @@ Upstream **bankstown** harmonic synthesis needs per-sample DSP. On Android we us
 
 - No root / no bypass of OEM DSP (Dolby, Dirac, etc.).
 - Bluetooth and many USB routes may not receive session-0 effects; use Diagnostics.
-- Check sweeps may not measure through the same graph as music playback; treat inconclusive/fail copy accordingly.
+- **Check calibration** compares the verification sweep to `predicted_response_applied_db` when `playback_model` is `dp32` (what PreEQ should do), not the ideal biquad sum. Sweeps may still miss session-0 effects on some routes; inconclusive copy covers that case.
 
 ## Measurement
 
-Prefer **UNPROCESSED** mic when exposed. **AAudio** is used when the native library loads; otherwise `AudioTrack` + `AudioRecord`.
+Prefer **UNPROCESSED** mic when exposed. Calibration capture uses **AAudio** when [`measurement_io`](app/src/main/cpp/measurement_io.cpp) loads and `AAudio_isAAudioSupported()`; otherwise `AudioTrack` + `AudioRecord`. Music playback is unchanged.

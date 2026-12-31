@@ -72,8 +72,8 @@ class CompositeApplyEngine(context: Context) : ApplyEngine {
         )
         if (!calibrating) {
             deepBass.apply(tuning.deepBass)
+            loudness.syncPlaybackTuning(tuning)
         }
-        loudness.syncPlaybackTuning(tuning)
     }
 
     override fun release() {

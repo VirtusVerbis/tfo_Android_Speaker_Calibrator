@@ -8,8 +8,13 @@ import kotlin.math.roundToInt
  * verificationSummary in Service.qml).
  */
 object CalibrationCheckSummary {
-    /** Same threshold as calibration_optimizer.VERIFICATION_FAIL_DB */
+    /** Same thresholds as calibration_optimizer.VERIFICATION_*_DB */
+    const val MODEL_WARN_THRESHOLD_DB = 2.0
     const val MODEL_FAIL_THRESHOLD_DB = 4.0
+
+    private const val PLAN_THRESHOLDS_HINT =
+        "Pass if ≤ ${MODEL_WARN_THRESHOLD_DB.toInt()} dB from plan; fail if > " +
+            "${MODEL_FAIL_THRESHOLD_DB.toInt()} dB."
 
     private const val ANDROID_CHECK_CAVEAT =
         "On Android, check sweeps may not play through the same session-0 " +
@@ -63,7 +68,9 @@ object CalibrationCheckSummary {
             null
         }
 
-        val subtext = listOfNotNull(targetLine, caveat).joinToString("\n\n").ifBlank { null }
+        val subtext = listOfNotNull(targetLine, PLAN_THRESHOLDS_HINT, caveat)
+            .joinToString("\n\n")
+            .ifBlank { null }
         return Formatted(headline = headline, subtext = subtext)
     }
 

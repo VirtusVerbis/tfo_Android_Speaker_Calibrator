@@ -45,6 +45,11 @@ class VolumeLoudnessController(
         calibrating = active
         if (active) {
             cancelRamp()
+            // Check/calibrate sweeps must not ride loudness contour or volume ramps.
+            onApply(0f, null, null)
+        } else if (listening) {
+            skipNextRamp = true
+            refresh(force = true)
         }
     }
 
