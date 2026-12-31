@@ -6,9 +6,10 @@ import com.tfs.speakercalib.model.PlaybackTuning
 class CompositeApplyEngine(context: Context) : ApplyEngine {
     private val dynamics = DynamicsProcessingEngine(context)
     private val deepBass = DeepBassHarmonicEngine()
-    private val loudness = VolumeLoudnessController(context) { extraDb, bassShelf ->
-        dynamics.setLoudnessExtras(extraDb, bassShelf)
+    private val loudness = VolumeLoudnessController(context) { extraDb, bassShelf, contour ->
+        dynamics.setLoudnessExtras(extraDb, bassShelf, contour)
     }
+    private var calibrating = false
 
     override fun attach(): Boolean {
         val ok = dynamics.attach()
@@ -20,16 +21,28 @@ class CompositeApplyEngine(context: Context) : ApplyEngine {
 
     fun loudnessController(): VolumeLoudnessController = loudness
 
+    fun setLimiterCeilingDbfs(db: Float) {
+        dynamics.setLimiterCeilingDbfs(db)
+    }
+
     fun setDeepBassCornerHz(hz: Float) {
         deepBass.setCornerHz(hz)
+    }
+
+    fun setDeepBassStrength(strength: Float) {
+        deepBass.setStrengthScale(strength)
     }
 
     fun setFitGainsForLoudness(inputGainLinear: Float, bassShelfGainDb: Float) {
         loudness.setFitGains(inputGainLinear, bassShelfGainDb)
     }
 
-    fun setCalibrating(calibrating: Boolean) {
-        loudness.setCalibrating(calibrating)
+    fun setCalibrating(active: Boolean) {
+        calibrating = active
+        loudness.setCalibrating(active)
+        if (active) {
+            deepBass.apply(enabled = false)
+        }
     }
 
     override fun apply(
@@ -46,15 +59,10 @@ class CompositeApplyEngine(context: Context) : ApplyEngine {
             preqGainDb = preqGainDb,
             inputGainDb = inputGainDb,
         )
-        deepBass.apply(tuning.deepBass)
-        if (tuning.loudnessCompensation) {
-            loudness.attachVolumeCallback(tuning)
-        } else {
-            loudness.detachVolumeCallback()
-            if (tuning.fullerBass) {
-                loudness.start(tuning)
-            }
+        if (!calibrating) {
+            deepBass.apply(tuning.deepBass)
         }
+        loudness.syncPlaybackTuning(tuning)
     }
 
     override fun release() {

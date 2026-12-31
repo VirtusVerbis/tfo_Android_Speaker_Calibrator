@@ -343,6 +343,8 @@ def locate_repeated_direct_sound(impulses: list[np.ndarray], rate: int, nominal_
     The repeats are lined up with each other first, and the point is chosen
     once, on their median.
     """
+    if not impulses:
+        return []
     reach = int(round(REPEAT_ALIGNMENT_SECONDS * rate))
     low = max(reach, nominal_index - int(round(0.005 * rate)) - reach)
     high = min(impulses[0].size - reach, nominal_index + int(round(0.03 * rate)) + reach)
@@ -854,6 +856,8 @@ def analyse_capture(
     arrivals: dict[int, int] = {}
     for output_channel in (0, 1):
         indices = [index for index, event in enumerate(schedule) if event["output_channel"] == output_channel]
+        if not indices:
+            continue
         found = locate_repeated_direct_sound(
             [deconvolve(segments[index], sweep, spec)[0] for index in indices], spec.rate, pre_frames)
         arrivals.update(zip(indices, found))
@@ -906,6 +910,8 @@ def analyse_capture(
     validation_curves = []
     for output_channel in (0, 1):
         items = per_channel[output_channel]
+        if not items:
+            continue
         curves = [item["response_db"] for item in items]
         clean_indices = [
             index for index, item in enumerate(items) if item["clipped_samples"] == 0
@@ -978,6 +984,8 @@ def analyse_capture(
             "sweeps": public_sweeps,
         })
 
+    if not channel_curves:
+        raise ValueError("No speaker sweeps were accepted in the capture.")
     combined = np.mean(np.vstack(channel_curves), axis=0)
     snr_bands = _snr_bands(frequencies, channel_snrs)
     quality = _quality_summary(

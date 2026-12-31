@@ -124,7 +124,7 @@ Use this document to resume work in the IDE. Update checkboxes and the **Current
 
 Android often does not expose a trustworthy “how many speakers” signal. Layout resolution rules:
 
-1. **Resolved layout** for measurement/fit is always either **`Mono`** (single speaker) or **`StereoLr`** (dual L+R). StereoHybrid and advanced cases stay optional (Phase 3+).
+1. **Resolved layout** for measurement/fit is **`Mono`**, **`StereoLr`**, or **`StereoHybrid`** (main + earpiece). Hybrid uses `channel_trim=auto` at fit time when applicable.
 2. **`Auto`:** run heuristics when implemented (channel count, route id, optional L/R probe). If confidence is **high**, map to Mono or StereoLr for the session.
 3. **When Auto cannot decide** (unknown, ambiguous, or heuristics not implemented yet): treat layout as **unresolved**. Show a **Single speaker | Dual speakers** toggle (or segmented control) on the main screen and in the calibrate wizard; **do not start measurement** until the user picks one. Copy should explain that the wrong choice skews the fit.
 4. **User override:** the manual control remains available even when Auto succeeds, so the user can correct a bad guess before calibrating.
@@ -206,9 +206,10 @@ Design constraint for all phases: the app should be **quiet at idle** while the 
 
 **Exit criteria:** With service running, user hears clear difference; **Calibration** switch toggles tone without loudness jump.
 
-- [ ] `ApplyEngine` interface; flesh out `DynamicsProcessingEngine`:
+- [x] `ApplyEngine` interface; flesh out `DynamicsProcessingEngine`:
   - Sample parametric composite at N log-spaced bands → DP PreEQ bands (see Equalizer314-style approach).
-  - Limiter stage enabled with conservative ceiling (upstream −1 dBFS target).
+  - [x] Limiter tuned (−1 dBFS threshold, ~15 ms attack, postGain 0, high ratio). Android DP has no lookahead vs upstream LSP.
+  - [x] Loudness volume ramp (~0.5 dB steps / 20 ms) and pragmatic ISO-style contour on PreEQ while compensation is on.
 - [ ] Load active profile in FGS; push coefficients on start and on profile change.
 - [ ] Compute `bypass_level_match_db` from profile `fit` via Chaquopy.
 - [ ] **Bypass:** flat bands + `setInputGainAllChannelsTo(level_match_db)`; **On:** fitted bands + makeup from `PlaybackTuning.loudnessMakeup`.
@@ -221,7 +222,7 @@ Design constraint for all phases: the app should be **quiet at idle** while the 
 
 - [ ] Calibrations list UI (last 10, pin, delete, tap to activate).
 - [ ] **Tune the fit** screen: voicing, louder triad, channel balance (when allowed), refit, check, improve.
-- [ ] `android_bridge.py`: `check_calibration_json`, `improve_from_check_json`, `refit_json`.
+- [x] `android_bridge.py`: `check_calibration_json`, `improve_profile_from_check_json` (minimal UI on main); `refit_json` already wired.
 - [ ] Export/import using `calibration_share` validation; SAF or Downloads URI.
 - [ ] **Switch off completely:** stop FGS, release session 0, clear notification.
 - [ ] `SpeakerLayout` auto-detect heuristics (channel count, route id, optional L/R probe tones); on **low confidence**, leave `Auto` unresolved and require user Single/Dual toggle.

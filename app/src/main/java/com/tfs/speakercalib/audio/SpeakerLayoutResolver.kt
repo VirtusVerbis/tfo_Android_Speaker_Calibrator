@@ -9,6 +9,7 @@ import com.tfs.speakercalib.model.SpeakerLayout
 enum class ResolvedSpeakerLayout {
     Mono,
     StereoLr,
+    StereoHybrid,
     Unresolved,
 }
 
@@ -17,7 +18,7 @@ object SpeakerLayoutResolver {
         return when (selection) {
             SpeakerLayout.Mono -> ResolvedSpeakerLayout.Mono
             SpeakerLayout.StereoLr -> ResolvedSpeakerLayout.StereoLr
-            SpeakerLayout.StereoHybrid -> ResolvedSpeakerLayout.StereoLr
+            SpeakerLayout.StereoHybrid -> ResolvedSpeakerLayout.StereoHybrid
             SpeakerLayout.Auto -> detectBuiltIn(context)
         }
     }
@@ -25,6 +26,7 @@ object SpeakerLayoutResolver {
     fun toLayoutKey(resolved: ResolvedSpeakerLayout): String = when (resolved) {
         ResolvedSpeakerLayout.Mono -> "mono"
         ResolvedSpeakerLayout.StereoLr -> "stereo_lr"
+        ResolvedSpeakerLayout.StereoHybrid -> "stereo_hybrid"
         ResolvedSpeakerLayout.Unresolved -> "unresolved"
     }
 

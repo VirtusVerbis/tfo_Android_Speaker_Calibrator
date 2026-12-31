@@ -250,6 +250,13 @@ def analyse_measurement_wav_json(
     return json.dumps(measurement)
 
 
+def _channel_trim_for_layout(layout: str) -> str:
+    key = (layout or "").lower().replace(" ", "_")
+    if key in ("stereo_hybrid",):
+        return "auto"
+    return "off"
+
+
 def fit_profile_json(
     measurement_json: str,
     voicing: str = "neutral",
@@ -262,6 +269,7 @@ def fit_profile_json(
 
     measurement = json.loads(measurement_json)
     quality = measurement.get("quality") or {}
+    trim_mode = _channel_trim_for_layout(layout)
     fit_payload = None
     if quality.get("accepted"):
         fit_payload = optimize_peq(
@@ -270,7 +278,7 @@ def fit_profile_json(
             internal_mic=True,
             loudness=loudness,
             bass=bass,
-            channel_trim="off",
+            channel_trim=trim_mode,
         )
     device = json.loads(device_json) if device_json else {}
     profile = {
@@ -282,7 +290,7 @@ def fit_profile_json(
         "voicing": voicing,
         "loudness": loudness,
         "bass": bass,
-        "channel_trim": "off",
+        "channel_trim": trim_mode,
         "safety": {
             "eq_max_db": fit_payload["maximum_allowed_boost_db"] if fit_payload else 0,
             "eq_min_db": fit_payload["cut_limit_db"] if fit_payload else 0,
@@ -690,6 +698,30 @@ def preview_fit_curves_json(profile_json: str, voicing: str) -> str:
     )
 
 
+def preview_voicing_charts_json(profile_json: str, voicing: str) -> str:
+    """One optimize_peq pass for FR preview curves and equalizer combined overlay."""
+    profile = _profile_dict(profile_json)
+    measurement = profile.get("measurement") or {}
+    rate = int(measurement.get("rate_hz", 48_000))
+    bass_key = profile.get("bass", "normal")
+    loudness_key = profile.get("loudness", "protected")
+    fit_payload = _optimize_from_measurement(
+        profile,
+        voicing=voicing,
+        loudness=loudness_key,
+        bass=bass_key,
+        channel_trim=profile.get("channel_trim", "off"),
+    )
+    eq = json.loads(_equalizer_chart_from_fit(fit_payload, rate))
+    return json.dumps(
+        {
+            "correction_response_db": fit_payload.get("correction_response_db"),
+            "predicted_response_db": fit_payload.get("predicted_response_db"),
+            "equalizer_combined_db": eq.get("combined_db"),
+        }
+    )
+
+
 def _equalizer_chart_from_fit(fit: dict, rate: int) -> str:
     import numpy as np
 
@@ -738,6 +770,46 @@ def preview_equalizer_chart_json(profile_json: str, voicing: str) -> str:
     return _equalizer_chart_from_fit(fit_payload, rate)
 
 
+LOUDNESS_FLOOR_DB = -18.0
+LOUDNESS_EXTRA_DEPTH_DB = 12.0
+LOUDNESS_MAKEUP_SHARE = 0.85
+LOUDNESS_RAMP_STEP_DB = 0.5
+LOUDNESS_RAMP_MAX_WRITES = 16
+
+
+def _loudness_level_db(volume_db: float) -> float:
+    extra = min(LOUDNESS_EXTRA_DEPTH_DB, max(0.0, -float(volume_db)))
+    level = float(volume_db) - extra
+    return max(LOUDNESS_FLOOR_DB, min(0.0, level))
+
+
+def _loudness_makeup_linear(level_db: float) -> float:
+    return 10.0 ** (-float(level_db) * LOUDNESS_MAKEUP_SHARE / 20.0)
+
+
+def _loudness_apply_dict(
+    sink_volume_db: float,
+    enabled: bool,
+    input_gain_linear: float,
+    bass_shelf_gain_db: float = 0.0,
+    bass_taper_start_db: float = -3.0,
+    bass_taper_floor: float = 0.0,
+) -> dict:
+    level = _loudness_level_db(sink_volume_db) if enabled else 0.0
+    makeup = _loudness_makeup_linear(level) if enabled else 1.0
+    limiter_gain = float(input_gain_linear) * makeup
+    fraction = bass_taper_floor + (1.0 - bass_taper_floor) * min(
+        1.0, max(0.0, float(sink_volume_db) / float(bass_taper_start_db))
+    )
+    effective_bass_gain = round(float(bass_shelf_gain_db) * fraction, 3)
+    return {
+        "loudcomp_volume_db": round(level, 3),
+        "limiter_input_gain_linear": round(limiter_gain, 6),
+        "bass_shelf_gain_db": effective_bass_gain,
+        "sink_volume_db": round(float(sink_volume_db), 3),
+    }
+
+
 def loudness_apply_json(
     sink_volume_db: float,
     enabled: bool,
@@ -747,35 +819,169 @@ def loudness_apply_json(
     bass_taper_floor: float = 0.0,
 ) -> str:
     """Numeric loudness + bass taper helpers for Android volume tracking."""
-    from calibration_levels import loudness_makeup_db
-
-    def loudness_level_db(volume_db: float) -> float:
-        loudness_floor = -18.0
-        extra_depth = 12.0
-        extra = min(extra_depth, max(0.0, -volume_db))
-        level = float(volume_db) - extra
-        return max(loudness_floor, min(0.0, level))
-
-    def loudness_makeup_linear(level_db: float) -> float:
-        share = 0.85
-        return 10.0 ** (-level_db * share / 20.0)
-
-    level = loudness_level_db(sink_volume_db) if enabled else 0.0
-    makeup = loudness_makeup_linear(level)
-    limiter_gain = float(input_gain_linear) * makeup
-
-    fraction = bass_taper_floor + (1.0 - bass_taper_floor) * min(
-        1.0, max(0.0, float(sink_volume_db) / float(bass_taper_start_db))
-    )
-    effective_bass_gain = round(float(bass_shelf_gain_db) * fraction, 3)
     return json.dumps(
-        {
-            "loudcomp_volume_db": round(level, 3),
-            "limiter_input_gain_linear": round(limiter_gain, 6),
-            "bass_shelf_gain_db": effective_bass_gain,
-            "sink_volume_db": round(float(sink_volume_db), 3),
-        }
+        _loudness_apply_dict(
+            sink_volume_db,
+            enabled,
+            input_gain_linear,
+            bass_shelf_gain_db,
+            bass_taper_start_db,
+            bass_taper_floor,
+        )
     )
+
+
+def loudness_ramp_steps_json(
+    start_sink_db: float,
+    target_sink_db: float,
+    enabled: bool,
+    input_gain_linear: float,
+    bass_shelf_gain_db: float = 0.0,
+    bass_taper_start_db: float = -3.0,
+    bass_taper_floor: float = 0.0,
+) -> str:
+    """Step loudness_apply from start→target (vendor loudness_ramp spirit)."""
+    import math
+
+    start = _loudness_apply_dict(
+        start_sink_db, enabled, input_gain_linear, bass_shelf_gain_db,
+        bass_taper_start_db, bass_taper_floor,
+    )
+    target = _loudness_apply_dict(
+        target_sink_db, enabled, input_gain_linear, bass_shelf_gain_db,
+        bass_taper_start_db, bass_taper_floor,
+    )
+    keys = ("loudcomp_volume_db", "limiter_input_gain_linear", "bass_shelf_gain_db")
+
+    def as_db(key, controls):
+        value = float(controls[key])
+        if key == "limiter_input_gain_linear":
+            return 20.0 * math.log10(max(value, 1e-6))
+        return value
+
+    def from_db(key, value):
+        if key == "limiter_input_gain_linear":
+            return round(10.0 ** (value / 20.0), 6)
+        return round(value, 3)
+
+    span = max(
+        (abs(as_db(key, target) - as_db(key, start)) for key in keys),
+        default=0.0,
+    )
+    writes = max(1, min(LOUDNESS_RAMP_MAX_WRITES, math.ceil(span / LOUDNESS_RAMP_STEP_DB)))
+    ramp = []
+    for index in range(1, writes):
+        fraction = index / writes
+        ramp.append({
+            key: from_db(key, as_db(key, start) + fraction * (as_db(key, target) - as_db(key, start)))
+            for key in keys
+        })
+    ramp.append(dict(target))
+    return json.dumps(ramp)
+
+
+def loudness_contour_band_db_json(
+    loudcomp_volume_db: float,
+    band_count: int = 32,
+) -> str:
+    """ISO 226–style spectral tilt vs full-level reference (pragmatic shelves)."""
+    import numpy as np
+
+    level = float(loudcomp_volume_db)
+    edges = np.asarray(_dp_band_edges(int(band_count)), dtype=float)
+    # Negative level → lift lows/mids, slight HF when very quiet (Fletcher–Munson spirit).
+    depth = min(1.0, max(0.0, -level / 18.0))
+    low_boost = 2.5 * depth
+    mid_boost = 1.0 * depth
+    hf_boost = 0.5 * depth if level < -12.0 else 0.0
+    gains = []
+    for hz in edges:
+        if hz < 120.0:
+            g = low_boost
+        elif hz < 2000.0:
+            g = mid_boost * (1.0 - (hz - 120.0) / 1880.0)
+        else:
+            g = hf_boost
+        gains.append(round(float(g), 3))
+    return json.dumps({"gain_db": gains})
+
+
+def deep_bass_strength_json(fit_json: str, measurement_quality_json: str | None = None) -> str:
+    """Map measurement harmonics to BassBoost scale 0..1."""
+    fit = json.loads(fit_json) if fit_json else {}
+    quality = {}
+    if measurement_quality_json:
+        quality = json.loads(measurement_quality_json)
+    residual = (quality.get("metrics") or quality).get("worst_harmonic_residual_db")
+    if residual is None:
+        residual = quality.get("worst_harmonic_residual_db")
+    base = 0.65
+    if residual is not None:
+        # Hotter harmonic residual → gentler enhancement.
+        res = float(residual)
+        if res > -12.0:
+            base *= 0.5
+        elif res > -25.0:
+            base *= 0.75
+    knee = (fit.get("highpass") or {}).get("frequency_hz") or fit.get("highpass_hz", 120.0)
+    if float(knee) > 150.0:
+        base *= 0.85
+    return json.dumps({"strength": round(min(1.0, max(0.2, base)), 3), "corner_hz": float(knee)})
+
+
+def check_calibration_json(profile_json: str, measurement_json: str) -> str:
+    from calibration_optimizer import verification_report
+
+    profile = json.loads(profile_json)
+    measurement = json.loads(measurement_json)
+    fit = profile.get("fit") or {}
+    frequencies = measurement.get("frequency_hz") or []
+    level = measurement.get("level_dbfs") or []
+    channels = measurement.get("channels", [])
+    snr = None
+    if channels and all("snr_db" in item for item in channels):
+        import numpy as np
+
+        snr = np.min(
+            np.vstack([np.asarray(item["snr_db"], dtype=float) for item in channels]),
+            axis=0,
+        ).tolist()
+    ref_freq = (profile.get("measurement") or {}).get("frequency_hz") or frequencies
+    report = verification_report(frequencies, level, snr, fit, ref_freq)
+    quality = measurement.get("quality") or {}
+    if not quality.get("accepted"):
+        report["verdict"] = "inconclusive"
+    return json.dumps(report)
+
+
+def improve_profile_from_check_json(profile_json: str, check_json: str) -> str:
+    """Conservative refine: re-optimize with residual from check when verdict passes."""
+    import numpy as np
+    from calibration_optimizer import optimize_peq, refinement_residual
+
+    profile = json.loads(profile_json)
+    check = json.loads(check_json)
+    if check.get("verdict") not in ("pass", "warning"):
+        raise ValueError("Check did not pass; cannot improve.")
+    measurement = profile.get("measurement")
+    if not measurement:
+        raise ValueError("Profile has no measurement.")
+    frequencies = np.asarray(measurement["frequency_hz"], dtype=float)
+    residual = refinement_residual(check, frequencies)
+    adjusted = dict(measurement)
+    level = np.asarray(measurement["level_dbfs"], dtype=float) + residual
+    adjusted["level_dbfs"] = np.round(level, 3).tolist()
+    fit_payload = optimize_peq(
+        adjusted,
+        profile.get("voicing", "neutral"),
+        internal_mic=True,
+        loudness=profile.get("loudness", "protected"),
+        bass=profile.get("bass", "normal"),
+        channel_trim=profile.get("channel_trim", "off"),
+    )
+    profile["fit"] = fit_payload
+    profile["last_check"] = check
+    return json.dumps(profile)
 
 
 def media_volume_to_db_json(volume_index: int, max_index: int) -> str:

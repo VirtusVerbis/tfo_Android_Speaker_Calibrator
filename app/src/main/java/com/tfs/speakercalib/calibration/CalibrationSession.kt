@@ -30,12 +30,50 @@ class CalibrationSession(
     private val audio = MeasurementAudioIo(context)
     private val workDir = File(context.cacheDir, "measurement").apply { mkdirs() }
 
+    val unprocessedMicSupported: Boolean
+        get() = audio.unprocessedSupported
+
     suspend fun run(
         layoutSelection: SpeakerLayout,
         manualWhenAuto: ResolvedSpeakerLayout?,
         tuning: PlaybackTuning,
         onState: (CalibrationState) -> Unit,
+        allowNonUnprocessedMic: Boolean = true,
     ): String? = withContext(Dispatchers.IO) {
+        try {
+            return@withContext runMeasured(
+                layoutSelection,
+                manualWhenAuto,
+                tuning,
+                onState,
+                allowNonUnprocessedMic,
+            )
+        } catch (t: Throwable) {
+            onState(
+                CalibrationState.Failed(
+                    t.message ?: "Calibration failed (${t.javaClass.simpleName})",
+                ),
+            )
+            return@withContext null
+        }
+    }
+
+    private suspend fun runMeasured(
+        layoutSelection: SpeakerLayout,
+        manualWhenAuto: ResolvedSpeakerLayout?,
+        tuning: PlaybackTuning,
+        onState: (CalibrationState) -> Unit,
+        allowNonUnprocessedMic: Boolean,
+    ): String? {
+        if (!audio.unprocessedSupported && !allowNonUnprocessedMic) {
+            onState(
+                CalibrationState.Failed(
+                    "This device does not expose an unprocessed microphone. " +
+                        "Calibration may be colored by vendor DSP.",
+                ),
+            )
+            return null
+        }
         CalibrationBridge.init(context)
         onState(CalibrationState.Running("Checking speaker layout…"))
         val auto = SpeakerLayoutResolver.resolve(context, layoutSelection)
@@ -45,10 +83,22 @@ class CalibrationSession(
             auto != ResolvedSpeakerLayout.Unresolved -> auto
             else -> {
                 onState(CalibrationState.Failed("Choose single or dual speakers before calibrating."))
-                return@withContext null
+                return null
             }
         }
         val layoutKey = SpeakerLayoutResolver.toLayoutKey(resolved)
+
+        onState(CalibrationState.Running("Checking room is quiet…"))
+        val ambientDb = audio.sampleAmbientRmsDb()
+        if (ambientDb > AMBIENT_MAX_DBFS) {
+            onState(
+                CalibrationState.Failed(
+                    "Background noise is high (${"%.0f".format(ambientDb)} dBFS). " +
+                        "Move to a quieter room and pause other audio.",
+                ),
+            )
+            return null
+        }
 
         onState(CalibrationState.Running("Finding measurement level…"))
         val levelSearch = LevelSearchRunner(audio, workDir).run()
@@ -83,9 +133,23 @@ class CalibrationSession(
 
         val quality = measurement.getJSONObject("quality")
         if (!quality.getBoolean("accepted")) {
-            val reason = quality.optString("verdict", "failed")
-            onState(CalibrationState.Failed("Measurement not accepted ($reason). Try a quieter room."))
-            return@withContext null
+            val failures = quality.optJSONArray("failures")
+            val detail = if (failures != null && failures.length() > 0) {
+                failures.optString(0)
+            } else {
+                quality.optString("verdict", "failed")
+            }
+            val hint = if (resolved == ResolvedSpeakerLayout.StereoLr) {
+                " If speakers are main+earpiece, try layout Dual (main + earpiece)."
+            } else {
+                ""
+            }
+            onState(
+                CalibrationState.Failed(
+                    "Measurement not accepted: $detail. Try a quieter room.$hint",
+                ),
+            )
+            return null
         }
 
         onState(CalibrationState.Running("Fitting protective EQ…"))
@@ -112,6 +176,59 @@ class CalibrationSession(
         }
         val saved = profiles.saveProfile(title, withMeta.toString(), layoutKey)
         onState(CalibrationState.Succeeded(saved.id, title))
-        saved.id
+        return saved.id
+    }
+
+    suspend fun runCheck(
+        profileJson: String,
+        layoutKey: String,
+        selectedLevelDbfs: Double,
+        onState: (CalibrationState) -> Unit,
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        try {
+            return@withContext runCheckMeasured(profileJson, layoutKey, selectedLevelDbfs, onState)
+        } catch (t: Throwable) {
+            onState(
+                CalibrationState.Failed(
+                    t.message ?: "Check failed (${t.javaClass.simpleName})",
+                ),
+            )
+            return@withContext null
+        }
+    }
+
+    private suspend fun runCheckMeasured(
+        profileJson: String,
+        layoutKey: String,
+        selectedLevelDbfs: Double,
+        onState: (CalibrationState) -> Unit,
+    ): JSONObject? {
+        CalibrationBridge.init(context)
+        onState(CalibrationState.Running("Playing check sweeps…"))
+        val rate = CalibrationBridge.measurementConstants().getInt("rate_hz")
+        val recordLead = CalibrationBridge.measurementConstants().getDouble("record_lead_seconds")
+        val program = CalibrationBridge.buildMeasurementProgram(selectedLevelDbfs, layoutKey, rate)
+        val stereo = MeasurementAudioIo.pcm16StereoFromBytes(program.pcm16)
+        val measureWav = File(workDir, "check.wav")
+        audio.recordWhilePlaying(
+            stereo,
+            measureWav,
+            (recordLead * rate).toInt(),
+            recordTailFrames = (0.5 * rate).toInt(),
+        )
+        onState(CalibrationState.Running("Analysing check…"))
+        val measurement = CalibrationBridge.analyseMeasurementWav(
+            measureWav.absolutePath,
+            program.scheduleJson,
+            selectedLevelDbfs,
+            rate,
+            layoutKey,
+        )
+        val report = CalibrationBridge.checkCalibration(profileJson, measurement.toString())
+        return report
+    }
+
+    companion object {
+        private const val AMBIENT_MAX_DBFS = -42.0
     }
 }

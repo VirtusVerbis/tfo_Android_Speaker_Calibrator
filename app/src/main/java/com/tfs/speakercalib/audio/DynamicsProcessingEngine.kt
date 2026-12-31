@@ -20,13 +20,17 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
     private var loudnessExtraGainDb = 0f
     /** Extra dB added to sub-250 Hz PreEQ bands for loudness bass taper (delta from nominal shelf). */
     private var bassShelfDeltaDb: Float? = null
+    /** Per-band ISO-style contour offsets while loudness compensation is active. */
+    private var loudnessContourBandDb: FloatArray? = null
     private var lastPreqCutoff: FloatArray? = null
     private var lastPreqGain: FloatArray? = null
     private var lastInputGainDb = 0f
+    private var limiterCeilingDbfs = PlaybackLimiterConfig.DEFAULT_CEILING_DBFS
 
     override fun attach(): Boolean {
         release()
         return try {
+            val limiter = PlaybackLimiterConfig.buildLimiter(limiterCeilingDbfs)
             val config = DynamicsProcessing.Config.Builder(
                 /* variant= */ 0,
                 /* channelCount= */ 2,
@@ -37,10 +41,11 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
                 /* postEqInUse= */ false,
                 /* postEqBandCount= */ 0,
                 /* limiterInUse= */ true,
-            ).build()
+            ).setLimiterAllChannelsTo(limiter).build()
             effect = DynamicsProcessing(0, SESSION_ID, config).apply {
                 enabled = true
             }
+            logLimiterState("attach")
             true
         } catch (t: Throwable) {
             Log.e(tag, "DynamicsProcessing unavailable on this device", t)
@@ -48,9 +53,22 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
         }
     }
 
-    fun setLoudnessExtras(extraInputGainDb: Float, bassShelfDeltaDb: Float?) {
+    fun setLimiterCeilingDbfs(db: Float) {
+        limiterCeilingDbfs = db.coerceAtMost(0f)
+        val fx = effect ?: return
+        val limiter = PlaybackLimiterConfig.buildLimiter(limiterCeilingDbfs)
+        fx.setLimiterAllChannelsTo(limiter)
+        logLimiterState("setLimiterCeilingDbfs")
+    }
+
+    fun setLoudnessExtras(
+        extraInputGainDb: Float,
+        bassShelfDeltaDb: Float?,
+        contourBandDb: FloatArray? = null,
+    ) {
         loudnessExtraGainDb = extraInputGainDb
         this.bassShelfDeltaDb = bassShelfDeltaDb
+        loudnessContourBandDb = contourBandDb?.takeIf { it.size == bandCount }
         val fx = effect ?: return
         pushCachedEqAndGain(fx)
     }
@@ -77,6 +95,7 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
     private fun pushCachedEqAndGain(fx: DynamicsProcessing) {
         val preqCutoffHz = lastPreqCutoff
         val preqGainDb = lastPreqGain
+        val contour = loudnessContourBandDb
         if (preqCutoffHz != null && preqGainDb != null &&
             preqCutoffHz.size == bandCount && preqGainDb.size == bandCount
         ) {
@@ -85,6 +104,9 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
                 var gain = preqGainDb[index]
                 if (bassDelta != null && bassDelta != 0f && preqCutoffHz[index] < 250f) {
                     gain += bassDelta
+                }
+                if (contour != null) {
+                    gain += contour[index]
                 }
                 val band = DynamicsProcessing.EqBand(
                     true,
@@ -102,6 +124,18 @@ class DynamicsProcessingEngine(context: Context) : ApplyEngine {
     override fun release() {
         effect?.release()
         effect = null
+    }
+
+    private fun logLimiterState(reason: String) {
+        val fx = effect ?: return
+        runCatching {
+            val lim = fx.getLimiterByChannelIndex(0)
+            Log.d(
+                tag,
+                "limiter ($reason): th=${lim.threshold} dBFS atk=${lim.attackTime} ms " +
+                    "rel=${lim.releaseTime} ms ratio=${lim.ratio} post=${lim.postGain} dB",
+            )
+        }
     }
 
     private fun setFlatPreEq(fx: DynamicsProcessing) {

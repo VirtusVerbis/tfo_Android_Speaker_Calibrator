@@ -38,6 +38,40 @@ class MeasurementAudioIo(private val context: Context) {
             return false
         }
 
+    /** Rough mic level in dBFS during silence (for pre-sweep quiet check). */
+    suspend fun sampleAmbientRmsDb(durationMs: Int = 450): Double = withContext(Dispatchers.IO) {
+        require(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED) {
+            "RECORD_AUDIO not granted"
+        }
+        val frames = (sampleRateHz * durationMs / 1000).coerceAtLeast(1024)
+        val record = buildAudioRecord(frames)
+        val scratch = ShortArray(WRITE_CHUNK_FRAMES * CHANNELS_IN)
+        val buffer = ShortArray(frames * CHANNELS_IN)
+        var samplesCollected = 0
+        record.startRecording()
+        try {
+            while (samplesCollected < buffer.size) {
+                val read = record.read(scratch, 0, scratch.size)
+                if (read <= 0) break
+                val copy = min(read, buffer.size - samplesCollected)
+                scratch.copyInto(buffer, samplesCollected, 0, copy)
+                samplesCollected += copy
+            }
+        } finally {
+            runCatching { record.stop() }
+            record.release()
+        }
+        var sum = 0.0
+        for (i in 0 until samplesCollected) {
+            val s = buffer[i].toDouble() / Short.MAX_VALUE
+            sum += s * s
+        }
+        if (samplesCollected == 0 || sum <= 0.0) return@withContext -120.0
+        val rms = kotlin.math.sqrt(sum / samplesCollected)
+        20.0 * kotlin.math.log10(rms.coerceAtLeast(1e-9))
+    }
+
     suspend fun recordWhilePlaying(
         playbackPcm16: ShortArray,
         outputFile: File,

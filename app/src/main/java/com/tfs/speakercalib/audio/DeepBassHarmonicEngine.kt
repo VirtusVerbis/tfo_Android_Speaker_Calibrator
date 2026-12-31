@@ -12,6 +12,7 @@ class DeepBassHarmonicEngine {
     private val tag = "DeepBassHarmonicEngine"
     private var bassBoost: BassBoost? = null
     private var cornerHz = 120f
+    private var strengthScale = 0.65f
     private val jniReady: Boolean
 
     init {
@@ -43,6 +44,10 @@ class DeepBassHarmonicEngine {
         cornerHz = hz.coerceIn(40f, 400f)
     }
 
+    fun setStrengthScale(scale: Float) {
+        strengthScale = scale.coerceIn(0.2f, 1f)
+    }
+
     fun apply(enabled: Boolean) {
         val fx = bassBoost ?: return
         if (!enabled) {
@@ -57,7 +62,7 @@ class DeepBassHarmonicEngine {
             1.0
         }
         val base = min(1000, (600 + (200f - cornerHz)).toInt().coerceIn(0, 1000))
-        val strength = min(1000, (base * mult).toInt())
+        val strength = min(1000, (base * mult * strengthScale).toInt())
         fx.setStrength(strength.toShort())
     }
 

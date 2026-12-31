@@ -7,7 +7,12 @@ Sideloaded Android port of [omarchy-speaker-calibrator](https://github.com/thefr
 - Mono and dual-speaker layouts (auto-detect + manual override)
 - Measurement, fit, check/improve, profile library (port in progress)
 - User tuning options aligned with upstream: calibration on/off (level-matched bypass), live fuller bass + louder makeup (variant relevel), voicing + refit, deep bass (BassBoost + JNI scaling), volume-following loudness (media volume polling)
-- **Not** in scope: Play Store distribution, root, per-app content loudness matching
+- **Not** in scope: Play Store distribution, root, per-app content loudness matching, podcast/speech AGC
+
+## Known limitations
+
+- `DynamicsProcessing` limiter approximates upstream −1 dBFS safety; no LSP-style lookahead on Android.
+- Calibration targets built-in speakers only; headphone/BT output is not supported.
 
 ## Implementation plan
 

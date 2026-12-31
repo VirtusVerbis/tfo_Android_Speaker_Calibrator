@@ -31,6 +31,10 @@ class ProfileRepository(context: Context) {
         loadFromFile(file)
     }
 
+    suspend fun deleteProfile(id: String): Boolean = withContext(Dispatchers.IO) {
+        File(root, "$id.json").delete()
+    }
+
     suspend fun saveProfile(
         title: String,
         rawJson: String,

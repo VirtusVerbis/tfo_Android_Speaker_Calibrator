@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tfs.speakercalib.audio.ResolvedSpeakerLayout
 import com.tfs.speakercalib.calibration.CalibrationState
 import com.tfs.speakercalib.model.LoudnessMakeup
+import com.tfs.speakercalib.model.ProfileSlot
 import com.tfs.speakercalib.model.SpeakerLayout
 import com.tfs.speakercalib.model.Voicing
 import com.tfs.speakercalib.ui.chart.ChartLegendMeasured
@@ -224,6 +225,13 @@ fun MainScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (refitting) {
+            Text(
+                "Fitting voicing — usually under a minute. Chart preview is paused until this finishes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         when (val refit = viewModel.refitState) {
             is MainViewModel.RefitState.Failed -> Text(
                 refit.message,
@@ -240,11 +248,36 @@ fun MainScreen(
             )
         }
 
+        PlayingCalibrationSlots(
+            slots = viewModel.profileSlots,
+            activeProfileId = viewModel.activeProfileId,
+            onSelectSlot = viewModel::activateProfileSlot,
+        )
+
         Text("Calibrate speakers", style = MaterialTheme.typography.titleMedium)
         LayoutPicker(
             layout = viewModel.layout,
             onSelected = viewModel::onLayoutSelected,
         )
+        if (viewModel.layout == SpeakerLayout.StereoHybrid) {
+            Text(
+                "Use when stereo is bottom speaker + earpiece, not two matched drivers.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!viewModel.unprocessedMicSupported) {
+            Text(
+                "Microphone may not be unprocessed on this device; vendor DSP can color measurements.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            ToggleRow(
+                label = "Calibrate anyway",
+                checked = viewModel.acknowledgeProcessedMicRisk,
+                onChecked = viewModel::onAcknowledgeProcessedMicRisk,
+            )
+        }
         if (viewModel.layout == SpeakerLayout.Auto &&
             viewModel.autoResolved == ResolvedSpeakerLayout.Unresolved
         ) {
@@ -279,7 +312,84 @@ fun MainScreen(
             )
             CalibrationState.Idle -> Unit
         }
+        if (viewModel.activeProfileId != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { viewModel.checkCalibration() },
+                    enabled = !viewModel.checkRunning && !calibrating,
+                ) {
+                    Text(if (viewModel.checkRunning) "Checking…" else "Check calibration")
+                }
+                OutlinedButton(
+                    onClick = { viewModel.improveFromLastCheck() },
+                    enabled = !viewModel.checkRunning && !calibrating,
+                ) {
+                    Text("Improve from check")
+                }
+            }
+            viewModel.checkStatus?.let { status ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(status, style = MaterialTheme.typography.bodySmall)
+                    viewModel.checkStatusSubtext?.let { sub ->
+                        Text(
+                            sub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayingCalibrationSlots(
+    slots: List<com.tfs.speakercalib.model.ProfileSlotUiState>,
+    activeProfileId: String?,
+    onSelectSlot: (ProfileSlot) -> Unit,
+) {
+    if (slots.isEmpty()) return
+    Text("Playing calibration", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Switch saved layouts without re-measuring. Calibrate below replaces that slot.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup(),
+    ) {
+        slots.forEachIndexed { index, state ->
+            val hasProfile = state.profileId != null
+            val selected = hasProfile && state.profileId == activeProfileId
+            SegmentedButton(
+                shape = SegmentedButtonDefaults.itemShape(index, slots.size),
+                onClick = { onSelectSlot(state.slot) },
+                enabled = hasProfile,
+                selected = selected,
+                icon = {},
+            ) {
+                Text(state.slot.segmentLabel)
+            }
+        }
+    }
+    val activeSlot = slots.find { it.profileId != null && it.profileId == activeProfileId }
+    val hint = when {
+        activeSlot?.caption != null ->
+            "${activeSlot.slot.segmentLabel} · saved ${activeSlot.caption}"
+        slots.none { it.profileId != null } ->
+            "No calibrations saved yet."
+        else ->
+            "Tap a segment to apply that layout's profile."
+    }
+    Text(
+        hint,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -325,6 +435,7 @@ private fun LayoutPicker(layout: SpeakerLayout, onSelected: (SpeakerLayout) -> U
         SpeakerLayout.Auto,
         SpeakerLayout.Mono,
         SpeakerLayout.StereoLr,
+        SpeakerLayout.StereoHybrid,
     )
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         TextField(

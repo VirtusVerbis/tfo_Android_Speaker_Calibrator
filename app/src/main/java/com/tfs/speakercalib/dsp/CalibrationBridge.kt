@@ -164,6 +164,9 @@ object CalibrationBridge {
     fun previewFitCurves(profileJson: String, voicing: String): JSONObject =
         JSONObject(module().callAttr("preview_fit_curves_json", profileJson, voicing).toString())
 
+    fun previewVoicingCharts(profileJson: String, voicing: String): JSONObject =
+        JSONObject(module().callAttr("preview_voicing_charts_json", profileJson, voicing).toString())
+
     fun effectiveFitJson(profileJson: String, bass: String, loudness: String): String =
         module().callAttr("effective_fit_json", profileJson, bass, loudness).toString()
 
@@ -192,6 +195,55 @@ object CalibrationBridge {
         inputGainLinear,
         bassShelfGainDb,
     ).toString()
+
+    fun loudnessRampSteps(
+        startSinkDb: Double,
+        targetSinkDb: Double,
+        enabled: Boolean,
+        inputGainLinear: Double,
+        bassShelfGainDb: Double,
+    ): String = module().callAttr(
+        "loudness_ramp_steps_json",
+        startSinkDb,
+        targetSinkDb,
+        enabled,
+        inputGainLinear,
+        bassShelfGainDb,
+    ).toString()
+
+    fun loudnessContourBands(loudcompVolumeDb: Double, bandCount: Int): String =
+        module().callAttr(
+            "loudness_contour_band_db_json",
+            loudcompVolumeDb,
+            bandCount,
+        ).toString()
+
+    fun deepBassStrength(fitJson: String, measurementQualityJson: String?): JSONObject {
+        val out = if (measurementQualityJson != null) {
+            module().callAttr(
+                "deep_bass_strength_json",
+                fitJson,
+                measurementQualityJson,
+            )
+        } else {
+            module().callAttr("deep_bass_strength_json", fitJson, null)
+        }
+        return JSONObject(out.toString())
+    }
+
+    fun checkCalibration(profileJson: String, measurementJson: String): JSONObject =
+        JSONObject(module().callAttr(
+            "check_calibration_json",
+            profileJson,
+            measurementJson,
+        ).toString())
+
+    fun improveProfileFromCheck(profileJson: String, checkJson: String): String =
+        module().callAttr(
+            "improve_profile_from_check_json",
+            profileJson,
+            checkJson,
+        ).toString()
 
     fun mediaVolumeToDb(volumeIndex: Int, maxIndex: Int): String =
         module().callAttr("media_volume_to_db_json", volumeIndex, maxIndex).toString()

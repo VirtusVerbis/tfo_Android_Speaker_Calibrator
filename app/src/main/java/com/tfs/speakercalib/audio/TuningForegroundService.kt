@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -23,13 +25,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class TuningForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val applyMutex = Mutex()
     private var engine: CompositeApplyEngine? = null
     private var tuning = PlaybackTuning()
+    private var coeffCacheKey: String? = null
     private var bypassLevelMatchDb = 0f
     private var inputGainDb = 0f
     private var preqCutoffHz: FloatArray? = null
@@ -63,10 +69,37 @@ class TuningForegroundService : Service() {
             }
             ACTION_RELOAD_PROFILE -> Unit
         }
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForegroundWithTypes()
         when (intent?.action) {
-            ACTION_RELOAD_PROFILE, ACTION_APPLY_TUNING, ACTION_SET_CALIBRATION_ENABLED, null -> {
-                scope.launch { reloadProfileAndApply() }
+            ACTION_RELOAD_PROFILE, null -> {
+                scope.launch {
+                    applyMutex.withLock {
+                        syncTuningFromStore()
+                        reloadProfileCoefficients()
+                        applyCurrent()
+                    }
+                }
+            }
+            ACTION_APPLY_TUNING -> {
+                scope.launch {
+                    applyMutex.withLock {
+                        if (requiresCoefficientReload()) {
+                            reloadProfileCoefficients()
+                        }
+                        applyCurrent()
+                    }
+                }
+            }
+            ACTION_SET_CALIBRATION_ENABLED -> {
+                scope.launch {
+                    applyMutex.withLock {
+                        syncTuningFromStore()
+                        if (requiresCoefficientReload()) {
+                            reloadProfileCoefficients()
+                        }
+                        applyCurrent()
+                    }
+                }
             }
             ACTION_SET_CALIBRATING -> applyCurrent()
             else -> applyCurrent()
@@ -85,11 +118,24 @@ class TuningForegroundService : Service() {
         )
     }
 
-    private suspend fun reloadProfileAndApply() {
+    private suspend fun syncTuningFromStore() {
+        tuning = AppSettingsStore(this).playbackTuning.first()
+    }
+
+    private fun coefficientCacheKey(profileId: String?, t: PlaybackTuning): String =
+        "${profileId.orEmpty()}|${t.fullerBass}|${t.loudnessMakeup}|${t.calibrationEnabled}"
+
+    private suspend fun requiresCoefficientReload(): Boolean {
+        val profileId = AppSettingsStore(this).activeProfileId.first()
+        val key = coefficientCacheKey(profileId, tuning)
+        return key != coeffCacheKey || preqGainDb == null
+    }
+
+    private suspend fun reloadProfileCoefficients() {
         val settings = AppSettingsStore(this)
-        tuning = settings.playbackTuning.first()
         val profiles = ProfileRepository(this)
         val profileId = settings.activeProfileId.first()
+        coeffCacheKey = coefficientCacheKey(profileId, tuning)
         if (profileId == null) {
             profileTitle = null
             profileJson = null
@@ -97,14 +143,13 @@ class TuningForegroundService : Service() {
             inputGainDb = 0f
             preqCutoffHz = null
             preqGainDb = null
-            applyCurrent()
+            engine?.setLimiterCeilingDbfs(PlaybackLimiterConfig.DEFAULT_CEILING_DBFS)
             return
         }
         val profile = profiles.loadProfile(profileId)
         val raw = profile?.rawJson
         if (raw == null) {
             Log.w(TAG, "Active profile $profileId missing on disk")
-            applyCurrent()
             return
         }
         profileJson = raw
@@ -112,6 +157,10 @@ class TuningForegroundService : Service() {
             withContext(Dispatchers.Default) {
                 CalibrationBridge.init(applicationContext)
                 val root = JSONObject(raw)
+                val ceiling = root.optJSONObject("safety")
+                    ?.optDouble("limiter_ceiling_dbfs", PlaybackLimiterConfig.DEFAULT_CEILING_DBFS.toDouble())
+                    ?.toFloat() ?: PlaybackLimiterConfig.DEFAULT_CEILING_DBFS
+                engine?.setLimiterCeilingDbfs(ceiling)
                 profileTitle = root.optJSONObject("meta")?.optString("title")
                     ?: root.optString("created_at")
                 val bass = CalibrationBridge.bassKey(tuning.fullerBass)
@@ -132,12 +181,14 @@ class TuningForegroundService : Service() {
                     ?.optDouble("frequency_hz", fitObj.optDouble("highpass_hz", 120.0))
                     ?.toFloat() ?: 120f
                 engine?.setDeepBassCornerHz(corner)
+                val qualityJson = root.optJSONObject("measurement")?.optJSONObject("quality")?.toString()
+                val deep = CalibrationBridge.deepBassStrength(effectiveFit, qualityJson)
+                engine?.setDeepBassStrength(deep.getDouble("strength").toFloat())
                 val bassShelf = fitObj.optJSONObject("bass_shelf")?.optDouble("gain_db", 0.0)?.toFloat() ?: 0f
                 val linear = fitObj.optDouble("input_gain_linear", 1.0).toFloat()
                 engine?.setFitGainsForLoudness(linear, bassShelf)
             }
         }.onFailure { Log.e(TAG, "Failed to load profile coefficients", it) }
-        applyCurrent()
     }
 
     private fun applyCurrent() {
@@ -160,6 +211,24 @@ class TuningForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startForegroundWithTypes() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            startForeground(NOTIFICATION_ID, notification, type)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
 
     private fun buildNotification(): Notification {
         createChannel()
