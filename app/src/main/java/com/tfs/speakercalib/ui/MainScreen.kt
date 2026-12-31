@@ -86,7 +86,7 @@ fun MainScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("TFS Speaker Calibrator", style = MaterialTheme.typography.headlineSmall)
+        Text("tfo Speaker Calibrator", style = MaterialTheme.typography.headlineSmall)
         Text(viewModel.pythonStatus, style = MaterialTheme.typography.bodySmall)
         viewModel.activeProfileTitle?.let { title ->
             Text("Active profile: $title", style = MaterialTheme.typography.bodySmall)
