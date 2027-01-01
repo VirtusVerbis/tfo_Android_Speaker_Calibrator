@@ -1,6 +1,11 @@
 package com.tfs.speakercalib.ui
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -10,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.tfs.speakercalib.audio.ResolvedSpeakerLayout
 import com.tfs.speakercalib.audio.SpeakerLayoutResolver
 import com.tfs.speakercalib.audio.TuningForegroundService
+import com.tfs.speakercalib.audio.TuningStateSnapshot
 import com.tfs.speakercalib.calibration.CalibrationSession
 import com.tfs.speakercalib.calibration.CalibrationState
 import com.tfs.speakercalib.data.AppSettingsStore
@@ -64,6 +70,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var serviceRunning by mutableStateOf(false)
         private set
+
+    var speakerCorrectionAttached by mutableStateOf(false)
+        private set
+
+    var mbcActive by mutableStateOf(false)
+        private set
+
+    private val tuningStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != TuningForegroundService.ACTION_TUNING_STATE) return
+            applyTuningSnapshot(TuningForegroundService.applySnapshotTo(intent))
+        }
+    }
 
     var calibrationState by mutableStateOf<CalibrationState>(CalibrationState.Idle)
         private set
@@ -179,6 +198,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             refreshProfileSlots()
         }
+        ContextCompat.registerReceiver(
+            application,
+            tuningStateReceiver,
+            IntentFilter(TuningForegroundService.ACTION_TUNING_STATE),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        refreshTuningStateFromSystem()
+    }
+
+    override fun onCleared() {
+        runCatching { getApplication<Application>().unregisterReceiver(tuningStateReceiver) }
+        super.onCleared()
+    }
+
+    /** Call when main screen is shown (e.g. after back from Diagnostics). */
+    fun refreshTuningStateFromSystem() {
+        var running = TuningForegroundService.isForegroundRunning(getApplication())
+        TuningForegroundService.peekCachedState()?.let { snap ->
+            running = snap.serviceRunning || running
+            applyTuningSnapshot(snap.copy(serviceRunning = running))
+        } ?: run {
+            serviceRunning = running
+            if (!running) {
+                speakerCorrectionAttached = false
+                mbcActive = false
+            }
+        }
+        if (running) {
+            TuningForegroundService.requestTuningStateSync(getApplication())
+        }
+    }
+
+    private fun applyTuningSnapshot(snap: TuningStateSnapshot) {
+        serviceRunning = snap.serviceRunning
+        speakerCorrectionAttached = snap.speakerCorrectionAttached
+        mbcActive = snap.mbcActive
     }
 
     fun activateProfileSlot(slot: ProfileSlot) {
@@ -462,6 +517,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onServiceRunningChanged(running: Boolean) {
         serviceRunning = running
+        if (!running) {
+            speakerCorrectionAttached = false
+            mbcActive = false
+        }
     }
 
     fun checkPython() {

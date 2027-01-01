@@ -1,5 +1,6 @@
 package com.tfs.speakercalib.audio
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -74,6 +75,12 @@ class TuningForegroundService : Service() {
                 tuning = readTuningFromIntent(intent)
             }
             ACTION_RELOAD_PROFILE -> Unit
+            ACTION_QUERY_TUNING_STATE -> {
+                broadcastTuningState(
+                    speakerCorrectionAttached = engine?.speakerCorrectionAttached == true,
+                )
+                return START_STICKY
+            }
         }
         startForegroundWithTypes()
         when (intent?.action) {
@@ -221,7 +228,41 @@ class TuningForegroundService : Service() {
         )
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification())
+        broadcastTuningState(attached)
         return attached
+    }
+
+    private fun broadcastTuningState(speakerCorrectionAttached: Boolean) {
+        val snapshot = TuningStateSnapshot(
+            serviceRunning = true,
+            speakerCorrectionAttached = speakerCorrectionAttached,
+            mbcActive = engine?.dynamicsMbcActive == true,
+        )
+        lastSnapshot = snapshot
+        sendBroadcast(
+            Intent(ACTION_TUNING_STATE).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_SERVICE_RUNNING, true)
+                putExtra(EXTRA_SPEAKER_CORRECTION_ATTACHED, speakerCorrectionAttached)
+                putExtra(EXTRA_MBC_ACTIVE, snapshot.mbcActive)
+            },
+        )
+    }
+
+    private fun broadcastServiceStopped() {
+        lastSnapshot = TuningStateSnapshot(
+            serviceRunning = false,
+            speakerCorrectionAttached = false,
+            mbcActive = false,
+        )
+        sendBroadcast(
+            Intent(ACTION_TUNING_STATE).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_SERVICE_RUNNING, false)
+                putExtra(EXTRA_SPEAKER_CORRECTION_ATTACHED, false)
+                putExtra(EXTRA_MBC_ACTIVE, false)
+            },
+        )
     }
 
     private data class ProfileReloadResult(val ok: Boolean, val message: String)
@@ -270,6 +311,7 @@ class TuningForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        broadcastServiceStopped()
         scope.cancel()
         engine?.release()
         engine = null
@@ -334,8 +376,13 @@ class TuningForegroundService : Service() {
         const val ACTION_SET_CALIBRATION_ENABLED = "com.tfs.speakercalib.action.SET_CALIBRATION"
         const val ACTION_RELOAD_PROFILE = "com.tfs.speakercalib.action.RELOAD_PROFILE"
         const val ACTION_PROFILE_RELOAD_RESULT = "com.tfs.speakercalib.action.PROFILE_RELOAD_RESULT"
+        const val ACTION_TUNING_STATE = "com.tfs.speakercalib.action.TUNING_STATE"
+        const val ACTION_QUERY_TUNING_STATE = "com.tfs.speakercalib.action.QUERY_TUNING_STATE"
         const val EXTRA_RELOAD_OK = "reload_ok"
         const val EXTRA_RELOAD_MESSAGE = "reload_message"
+        const val EXTRA_SERVICE_RUNNING = "service_running"
+        const val EXTRA_SPEAKER_CORRECTION_ATTACHED = "speaker_correction_attached"
+        const val EXTRA_MBC_ACTIVE = "mbc_active"
         const val ACTION_SET_CALIBRATING = "com.tfs.speakercalib.action.SET_CALIBRATING"
         const val ACTION_MEASUREMENT_DSP_APPLIED =
             "com.tfs.speakercalib.action.MEASUREMENT_DSP_APPLIED"
@@ -352,6 +399,42 @@ class TuningForegroundService : Service() {
         private const val CHANNEL_ID = "tuning"
         private const val NOTIFICATION_ID = 1
         private const val MEASUREMENT_DSP_WAIT_MS = 3_000L
+
+        @Volatile
+        private var lastSnapshot: TuningStateSnapshot? = null
+
+        fun peekCachedState(): TuningStateSnapshot? = lastSnapshot
+
+        fun applySnapshotTo(intent: Intent): TuningStateSnapshot = TuningStateSnapshot(
+            serviceRunning = intent.getBooleanExtra(EXTRA_SERVICE_RUNNING, false),
+            speakerCorrectionAttached = intent.getBooleanExtra(EXTRA_SPEAKER_CORRECTION_ATTACHED, false),
+            mbcActive = intent.getBooleanExtra(EXTRA_MBC_ACTIVE, false),
+        )
+
+        /** True when this app's FGS process is in the running-services list. */
+        fun isForegroundRunning(context: Context): Boolean {
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            @Suppress("DEPRECATION")
+            val services = manager.getRunningServices(Int.MAX_VALUE) ?: return false
+            val name = TuningForegroundService::class.java.name
+            return services.any { it.service.className == name }
+        }
+
+        fun requestTuningStateSync(context: Context) {
+            if (!isForegroundRunning(context)) {
+                lastSnapshot = TuningStateSnapshot(false, false, false)
+                context.applicationContext.sendBroadcast(
+                    Intent(ACTION_TUNING_STATE).apply {
+                        setPackage(context.packageName)
+                        putExtra(EXTRA_SERVICE_RUNNING, false)
+                        putExtra(EXTRA_SPEAKER_CORRECTION_ATTACHED, false)
+                        putExtra(EXTRA_MBC_ACTIVE, false)
+                    },
+                )
+                return
+            }
+            send(context) { action = ACTION_QUERY_TUNING_STATE }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, TuningForegroundService::class.java)

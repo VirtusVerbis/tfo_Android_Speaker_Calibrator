@@ -39,6 +39,9 @@ class CompositeApplyEngine(context: Context) : ApplyEngine {
     val dynamicsMbcActive: Boolean
         get() = dynamics.mbcEnabled
 
+    val speakerCorrectionAttached: Boolean
+        get() = dynamics.attached
+
     fun setDeepBassHarmonicParams(params: DeepBassHarmonicParams) {
         deepBass.setHarmonicParams(params)
     }

@@ -33,6 +33,14 @@ class MeasurementAudioIo(private val context: Context) {
     var lastCaptureInfo: MeasurementCaptureInfo? = null
         private set
 
+    /** Warmup duration attached to capture metadata until the calibrate run ends. */
+    var lastWarmupDurationMs: Int = 0
+        private set
+
+    fun clearWarmupDurationForNewRun() {
+        lastWarmupDurationMs = 0
+    }
+
     /** Prefer AAudio measurement IO when the native library loads and reports support. */
     val prefersAaudio: Boolean
         get() = MeasurementIoNative.isSupported
@@ -98,10 +106,10 @@ class MeasurementAudioIo(private val context: Context) {
             stereo[i * 2] = sample
             stereo[i * 2 + 1] = sample
         }
+        lastWarmupDurationMs = durationMs
         val scratch = File(context.cacheDir, "measurement/warmup.wav")
         recordWhilePlaying(stereo, scratch, recordLeadFrames = 0, recordTailFrames = 0)
         runCatching { scratch.delete() }
-        lastCaptureInfo = lastCaptureInfo?.copy(warmupMs = durationMs)
     }
 
     suspend fun recordWhilePlaying(
@@ -130,6 +138,7 @@ class MeasurementAudioIo(private val context: Context) {
                     unprocessedRequested = unprocessedSupported,
                     sampleRateHz = sampleRateHz,
                     captureFrames = frames,
+                    warmupMs = lastWarmupDurationMs,
                 )
                 Log.d(tag, "Wrote capture (AAudio) ${outputFile.length()} bytes")
                 return@withContext
@@ -185,6 +194,7 @@ class MeasurementAudioIo(private val context: Context) {
             unprocessedRequested = unprocessedSupported,
             sampleRateHz = sampleRateHz,
             captureFrames = totalRecordFrames,
+            warmupMs = lastWarmupDurationMs,
         )
         Log.d(tag, "Wrote capture ${outputFile.length()} bytes")
     }

@@ -28,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.tfs.speakercalib.audio.CompositeApplyEngine
 import com.tfs.speakercalib.audio.MeasurementAudioIo
 import com.tfs.speakercalib.audio.TuningForegroundService
 import com.tfs.speakercalib.data.AppSettingsStore
@@ -40,12 +39,19 @@ import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiagnosticsScreen(onBack: () -> Unit) {
+fun DiagnosticsScreen(
+    viewModel: MainViewModel,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
-    var lines by remember { mutableStateOf(listOf<String>()) }
+    var staticLines by remember { mutableStateOf(listOf<String>()) }
     var reloadInProgress by remember { mutableStateOf(false) }
     var reloadMessage by remember { mutableStateOf<String?>(null) }
     var reloadOk by remember { mutableStateOf<Boolean?>(null) }
+
+    val serviceRunning = viewModel.serviceRunning
+    val speakerAttached = viewModel.speakerCorrectionAttached
+    val mbcActive = viewModel.mbcActive
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -77,6 +83,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
+        viewModel.refreshTuningStateFromSystem()
         val io = MeasurementAudioIo(context)
         val audioManager = context.getSystemService(AudioManager::class.java)
         val route = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -85,12 +92,6 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             CalibrationBridge.init(context)
             CalibrationBridge.ping()
         }.getOrElse { "error: ${it.message}" }
-        val dpProbe = CompositeApplyEngine(context).let { engine ->
-            val ok = engine.attach()
-            val mbc = engine.dynamicsMbcActive
-            engine.release()
-            ok to mbc
-        }
         val profileIoLine = runCatching {
             CalibrationBridge.init(context)
             val settings = AppSettingsStore(context)
@@ -107,23 +108,28 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 if (warmup > 0) append(", warmup=${warmup}ms")
             }
         }.getOrNull()
-        lines = buildList {
+        staticLines = buildList {
             add("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             add("Device ${Build.MANUFACTURER} ${Build.MODEL}")
             add("UNPROCESSED mic: ${io.unprocessedSupported}")
             add("Measurement IO: ${if (io.prefersAaudio) "AAudio (native)" else "Java AudioTrack/Record"}")
             profileIoLine?.let { add(it) }
             add("Audio route (first output): $route")
-            add(
-                "DynamicsProcessing attach: ${if (dpProbe.first) "OK" else "FAILED"}" +
-                    if (dpProbe.first) " (MBC ${if (dpProbe.second) "on" else "off/fallback"})" else "",
-            )
             add("Python: $python")
-            add("FGS: enable from main screen before listening tests")
             add("")
             add("Turn off Dolby/DTS/sound enhancement in system settings for cleaner measure/apply.")
             add("Session-0 EQ applies to built-in speaker paths; Bluetooth may bypass effects.")
         }
+    }
+
+    val speakerCorrectionLine = when {
+        !serviceRunning ->
+            "Speaker correction (system output): Off — enable Sound Profile on the main screen"
+        speakerAttached ->
+            "Speaker correction (system output): Attached" +
+                if (mbcActive) " (MBC on)" else " (MBC off or OEM fallback)"
+        else ->
+            "Speaker correction (system output): Not attached — try Reload below or restart Sound Profile"
     }
 
     Scaffold(
@@ -138,16 +144,25 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            lines.forEach { line ->
+            staticLines.forEach { line ->
                 Text(line, style = MaterialTheme.typography.bodyMedium)
             }
+            Text(
+                "Sound profile service: ${if (serviceRunning) "Running" else "Stopped"}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(speakerCorrectionLine, style = MaterialTheme.typography.bodyMedium)
             Text("Reload EQ", style = MaterialTheme.typography.titleSmall)
             Text(
-                "Use this if music sounds flat or uncorrected after another app or system " +
-                    "sound settings changed, or if you suspect session-0 effects dropped. " +
-                    "Sound Profile should be enabled on the main screen first; this reloads " +
-                    "the active profile from disk and re-attaches DynamicsProcessing. It does " +
-                    "not fix Bluetooth or paths that bypass EQ.",
+                if (serviceRunning) {
+                    "Use this if music sounds flat or uncorrected after another app or system " +
+                        "sound settings changed, or if you suspect session-0 effects dropped. " +
+                        "This reloads the active profile from disk and re-attaches DynamicsProcessing. " +
+                        "It does not fix Bluetooth or paths that bypass EQ."
+                } else {
+                    "Sound Profile must be running before reload works. Turn it on from the main screen, " +
+                        "then return here if correction dropped."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -158,7 +173,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     reloadOk = null
                     TuningForegroundService.reloadProfile(context.applicationContext)
                 },
-                enabled = !reloadInProgress,
+                enabled = serviceRunning && !reloadInProgress,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(

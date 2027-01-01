@@ -76,6 +76,7 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         permissionLauncher.launch(permissions.toTypedArray())
         viewModel.checkPython()
+        viewModel.refreshTuningStateFromSystem()
     }
 
     LaunchedEffect(

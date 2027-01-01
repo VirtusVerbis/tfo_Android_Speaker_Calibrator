@@ -76,6 +76,7 @@ class CalibrationSession(
             return null
         }
         CalibrationBridge.init(context)
+        audio.clearWarmupDurationForNewRun()
         onState(CalibrationState.Running("Checking speaker layout…"))
         val auto = SpeakerLayoutResolver.resolve(context, layoutSelection)
         val resolved = when {

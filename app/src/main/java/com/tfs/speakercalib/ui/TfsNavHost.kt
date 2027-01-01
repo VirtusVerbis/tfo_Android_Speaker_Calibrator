@@ -24,7 +24,10 @@ fun TfsNavHost() {
             )
         }
         composable(Routes.DIAGNOSTICS) {
-            DiagnosticsScreen(onBack = { navController.popBackStack() })
+            DiagnosticsScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+            )
         }
         composable(Routes.PROFILE_DETAILS) {
             ProfileDetailsScreen(
