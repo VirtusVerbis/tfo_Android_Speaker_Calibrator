@@ -1,5 +1,7 @@
 # tfo Speaker Calibrator
 
+![tfo Speaker Calibrator showing spectrum, graphic EQ, and frequency response](docs/screenshot.png)
+
 Sideloaded Android port of **Omarchy Speaker Calibrator** by [thefreshoffice](https://github.com/thefreshoffice). The original project lives at:
 
 **https://github.com/thefreshoffice/omarchy-speaker-calibrator**
