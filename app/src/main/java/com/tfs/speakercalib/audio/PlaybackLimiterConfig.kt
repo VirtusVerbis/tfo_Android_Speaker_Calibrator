@@ -18,8 +18,8 @@ object PlaybackLimiterConfig {
     private const val LINK_GROUP = 0
 
     const val MBC_BAND_COUNT = 2
-    private const val MBC_CROSSOVER_LOW_HZ = 250f
-    private const val MBC_CROSSOVER_HIGH_HZ = 2_000f
+    const val MBC_CROSSOVER_LOW_HZ = 250f
+    const val MBC_CROSSOVER_HIGH_HZ = 2_000f
     private const val MBC_ATTACK_MS = 8f
     private const val MBC_RELEASE_MS = 100f
 

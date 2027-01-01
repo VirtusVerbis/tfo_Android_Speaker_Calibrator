@@ -35,6 +35,19 @@ class AppSettingsStore(private val context: Context) {
         prefs[ACTIVE_PROFILE_KEY]
     }.distinctUntilChanged()
 
+    val graphicEqOverlayEnabled: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[GRAPHIC_EQ_OVERLAY_KEY] ?: true
+    }.distinctUntilChanged()
+
+    val spectrumScale: Flow<com.tfs.speakercalib.ui.chart.SpectrumScale> =
+        context.settingsDataStore.data.map { prefs ->
+            com.tfs.speakercalib.ui.chart.SpectrumScale.fromStorageKey(prefs[SPECTRUM_SCALE_KEY])
+        }.distinctUntilChanged()
+
+    val spectrumRainbowEnabled: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[SPECTRUM_RAINBOW_KEY] ?: false
+    }.distinctUntilChanged()
+
     val playbackTuning: Flow<PlaybackTuning> = context.settingsDataStore.data.map { prefs ->
         PlaybackTuning(
             calibrationEnabled = prefs[CALIBRATION_ENABLED_KEY] ?: true,
@@ -82,6 +95,24 @@ class AppSettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setGraphicEqOverlayEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[GRAPHIC_EQ_OVERLAY_KEY] = enabled
+        }
+    }
+
+    suspend fun setSpectrumScale(scale: com.tfs.speakercalib.ui.chart.SpectrumScale) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[SPECTRUM_SCALE_KEY] = scale.toStorageKey()
+        }
+    }
+
+    suspend fun setSpectrumRainbowEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[SPECTRUM_RAINBOW_KEY] = enabled
+        }
+    }
+
     suspend fun setPlaybackTuning(tuning: PlaybackTuning) {
         context.settingsDataStore.edit { prefs ->
             prefs[CALIBRATION_ENABLED_KEY] = tuning.calibrationEnabled
@@ -100,6 +131,9 @@ class AppSettingsStore(private val context: Context) {
         private val FULLER_BASS_KEY = booleanPreferencesKey("fuller_bass")
         private val DEEP_BASS_KEY = booleanPreferencesKey("deep_bass")
         private val LOUDNESS_COMP_KEY = booleanPreferencesKey("loudness_compensation")
+        private val GRAPHIC_EQ_OVERLAY_KEY = booleanPreferencesKey("graphic_eq_overlay_enabled")
+        private val SPECTRUM_SCALE_KEY = stringPreferencesKey("spectrum_scale")
+        private val SPECTRUM_RAINBOW_KEY = booleanPreferencesKey("spectrum_rainbow_enabled")
         private val LOUDNESS_MAKEUP_KEY = stringPreferencesKey("loudness_makeup")
         private val VOICING_KEY = stringPreferencesKey("voicing")
         private val SLOT_MONO_KEY = stringPreferencesKey("profile_slot_mono")

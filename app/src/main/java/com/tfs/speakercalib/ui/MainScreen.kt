@@ -1,9 +1,21 @@
 package com.tfs.speakercalib.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -53,9 +65,14 @@ import com.tfs.speakercalib.model.SpeakerLayout
 import com.tfs.speakercalib.model.Voicing
 import com.tfs.speakercalib.ui.chart.ChartLegendEqualizer
 import com.tfs.speakercalib.ui.chart.ChartLegendMeasured
+import com.tfs.speakercalib.ui.chart.CollapsibleChartHelp
 import com.tfs.speakercalib.ui.chart.DeepBassEqualizerStrip
 import com.tfs.speakercalib.ui.chart.EqualizerChart
+import com.tfs.speakercalib.ui.chart.GraphicEqualizerPanel
 import com.tfs.speakercalib.ui.chart.MeasuredResponseChart
+import com.tfs.speakercalib.ui.chart.SpectrumBandMapper
+import com.tfs.speakercalib.ui.chart.SpectrumBands
+import com.tfs.speakercalib.ui.chart.SpectrumCapture
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,26 +86,101 @@ fun MainScreen(
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var activityResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var spectrumBands by remember { mutableStateOf(FloatArray(SpectrumBands.BAND_COUNT)) }
+    var spectrumPeaks by remember { mutableStateOf(FloatArray(SpectrumBands.BAND_COUNT)) }
+    val spectrumCapture = remember {
+        SpectrumCapture { bands ->
+            mainHandler.post {
+                spectrumBands = bands
+                spectrumPeaks = SpectrumBandMapper.updatePeaks(spectrumPeaks, bands)
+            }
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { }
+    ) { grants ->
+        if (grants[Manifest.permission.RECORD_AUDIO] == true && activityResumed) {
+            spectrumCapture.release()
+            spectrumCapture.start()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> activityResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> activityResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(Unit) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
+                    viewModel.refreshGraphicEq()
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    LaunchedEffect(activityResumed) {
+        if (activityResumed) {
+            spectrumCapture.start()
+        } else {
+            spectrumCapture.release()
+            spectrumPeaks = FloatArray(SpectrumBands.BAND_COUNT)
+        }
+    }
+
+    LaunchedEffect(viewModel.spectrumScale) {
+        spectrumCapture.setScale(viewModel.spectrumScale)
+        spectrumPeaks = FloatArray(SpectrumBands.BAND_COUNT)
+        spectrumBands = FloatArray(SpectrumBands.BAND_COUNT)
+    }
+
+    DisposableEffect(spectrumCapture) {
+        onDispose { spectrumCapture.release() }
+    }
 
     LaunchedEffect(Unit) {
         permissionLauncher.launch(permissions.toTypedArray())
         viewModel.checkPython()
         viewModel.refreshTuningStateFromSystem()
+        viewModel.refreshGraphicEq()
     }
 
     LaunchedEffect(
         viewModel.activeProfileId,
         viewModel.profileRevision,
         viewModel.tuning.fullerBass,
+        viewModel.tuning.deepBass,
+        viewModel.tuning.loudnessCompensation,
         viewModel.tuning.loudnessMakeup,
         viewModel.tuning.calibrationEnabled,
         viewModel.tuning.voicing,
         viewModel.profileVoicing,
+        viewModel.serviceRunning,
+        viewModel.mbcActive,
     ) {
         viewModel.refreshCharts()
+        viewModel.refreshGraphicEq()
     }
 
     Column(
@@ -117,6 +209,19 @@ fun MainScreen(
                 Text("Stop")
             }
         }
+
+        GraphicEqualizerPanel(
+            snapshot = viewModel.graphicEq,
+            spectrumBands = spectrumBands,
+            spectrumPeaks = spectrumPeaks,
+            graphicEqOverlayEnabled = viewModel.graphicEqOverlayEnabled,
+            onGraphicEqOverlayEnabled = viewModel::updateGraphicEqOverlayEnabled,
+            spectrumScale = viewModel.spectrumScale,
+            onSpectrumScale = viewModel::updateSpectrumScale,
+            spectrumRainbowEnabled = viewModel.spectrumRainbowEnabled,
+            onSpectrumRainbowEnabled = viewModel::updateSpectrumRainbowEnabled,
+            rainbowAnimating = viewModel.spectrumRainbowEnabled && activityResumed,
+        )
 
         Text("Frequency response", style = MaterialTheme.typography.titleMedium)
         when {
@@ -153,7 +258,9 @@ fun MainScreen(
                 if (data.hasMeasuredChart()) {
                     Text("Measured response", style = MaterialTheme.typography.bodyMedium)
                     MeasuredResponseChart(data = data)
-                    ChartLegendMeasured()
+                    CollapsibleChartHelp {
+                        ChartLegendMeasured()
+                    }
                 }
                 if (data.hasEqualizerChart()) {
                     val eqTitle = buildString {
@@ -165,22 +272,26 @@ fun MainScreen(
                         data = data.equalizer!!,
                         calibrationEnabled = viewModel.tuning.calibrationEnabled,
                     )
-                    Text(
-                        "Coloured bands are individual filters; solid line is the designed sum.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ChartLegendEqualizer()
-                    DeepBassEqualizerStrip(
-                        deepBassEnabled = viewModel.tuning.deepBass,
-                        cornerHz = data.deepBassCornerHz,
-                    )
-                    if (viewModel.tuning.loudnessCompensation) {
-                        Text(
-                            "Loudness on — chart shows nominal PEQ; contour follows media volume.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    CollapsibleChartHelp {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Coloured bands are individual filters; solid line is the designed sum.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            ChartLegendEqualizer()
+                            DeepBassEqualizerStrip(
+                                deepBassEnabled = viewModel.tuning.deepBass,
+                                cornerHz = data.deepBassCornerHz,
+                            )
+                            if (viewModel.tuning.loudnessCompensation) {
+                                Text(
+                                    "Loudness on — chart shows nominal PEQ; contour follows media volume.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }

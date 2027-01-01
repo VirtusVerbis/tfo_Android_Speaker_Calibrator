@@ -12,10 +12,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.media.AudioManager
+import com.tfs.speakercalib.audio.DeepBassHarmonicParams
+import com.tfs.speakercalib.audio.DynamicsProcessingEngine
+import com.tfs.speakercalib.audio.PlaybackLimiterConfig
 import com.tfs.speakercalib.audio.ResolvedSpeakerLayout
 import com.tfs.speakercalib.audio.SpeakerLayoutResolver
 import com.tfs.speakercalib.audio.TuningForegroundService
 import com.tfs.speakercalib.audio.TuningStateSnapshot
+import com.tfs.speakercalib.ui.chart.GraphicEqSnapshot
+import com.tfs.speakercalib.ui.chart.GraphicEqSnapshotBuilder
+import com.tfs.speakercalib.ui.chart.SpectrumScale
 import com.tfs.speakercalib.calibration.CalibrationSession
 import com.tfs.speakercalib.calibration.CalibrationState
 import com.tfs.speakercalib.data.AppSettingsStore
@@ -44,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import kotlin.math.log10
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settings = AppSettingsStore(application)
@@ -65,7 +73,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var canRefit by mutableStateOf(false)
         private set
 
-    var pythonStatus by mutableStateOf("Python: not checked")
+    var pythonStatus by mutableStateOf("Calibration engine: starting…")
+        private set
+
+    var graphicEqOverlayEnabled by mutableStateOf(true)
+        private set
+
+    var spectrumScale by mutableStateOf(SpectrumScale.Log)
+        private set
+
+    var spectrumRainbowEnabled by mutableStateOf(false)
+        private set
+
+    var graphicEq by mutableStateOf(GraphicEqSnapshot.idle())
         private set
 
     var serviceRunning by mutableStateOf(false)
@@ -145,6 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var previewJob: Job? = null
     private var chartJob: Job? = null
+    private var graphicEqJob: Job? = null
     private var refitJob: Job? = null
 
     /** Last profile id + revision we copied bass/loudness/voicing from disk into tuning. */
@@ -184,6 +205,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .launchIn(viewModelScope)
         settings.playbackTuning
             .onEach { tuning = it }
+            .launchIn(viewModelScope)
+        settings.graphicEqOverlayEnabled
+            .onEach { graphicEqOverlayEnabled = it }
+            .launchIn(viewModelScope)
+        settings.spectrumScale
+            .onEach { spectrumScale = it }
+            .launchIn(viewModelScope)
+        settings.spectrumRainbowEnabled
+            .onEach { spectrumRainbowEnabled = it }
             .launchIn(viewModelScope)
         settings.activeProfileId
             .onEach { id ->
@@ -402,6 +432,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val raw = loadActiveProfileRaw()
         if (raw.isNullOrBlank()) {
             chartData = null
+            graphicEq = GraphicEqSnapshot.idle(calibrationEnabled = tuning.calibrationEnabled)
             return
         }
         val voicingPreviewPending = refitPending && refitState !is RefitState.Running
@@ -448,9 +479,142 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (loaded == null) {
             chartError = "Could not read chart data."
             chartData = null
+            graphicEq = GraphicEqSnapshot.idle(
+                calibrationEnabled = tuning.calibrationEnabled,
+            )
             return
         }
         chartData = loaded
+        refreshGraphicEqNow(raw)
+    }
+
+    fun updateGraphicEqOverlayEnabled(enabled: Boolean) {
+        graphicEqOverlayEnabled = enabled
+        viewModelScope.launch {
+            settings.setGraphicEqOverlayEnabled(enabled)
+        }
+    }
+
+    fun updateSpectrumScale(scale: SpectrumScale) {
+        spectrumScale = scale
+        viewModelScope.launch {
+            settings.setSpectrumScale(scale)
+        }
+    }
+
+    fun updateSpectrumRainbowEnabled(enabled: Boolean) {
+        spectrumRainbowEnabled = enabled
+        viewModelScope.launch {
+            settings.setSpectrumRainbowEnabled(enabled)
+        }
+    }
+
+    fun refreshGraphicEq() {
+        graphicEqJob?.cancel()
+        graphicEqJob = viewModelScope.launch {
+            val raw = loadActiveProfileRaw()
+            if (raw.isNullOrBlank()) {
+                graphicEq = GraphicEqSnapshot.idle(calibrationEnabled = tuning.calibrationEnabled)
+            } else {
+                refreshGraphicEqNow(raw)
+            }
+        }
+    }
+
+    private suspend fun refreshGraphicEqNow(raw: String) {
+        val snapshot = withContext(Dispatchers.Default) {
+            runCatching { buildGraphicEqSnapshot(raw) }.getOrNull()
+        }
+        graphicEq = snapshot ?: GraphicEqSnapshot.idle(
+            calibrationEnabled = tuning.calibrationEnabled,
+        )
+    }
+
+    private fun buildGraphicEqSnapshot(raw: String): GraphicEqSnapshot {
+        CalibrationBridge.init(getApplication())
+        val bass = CalibrationBridge.bassKey(tuning.fullerBass)
+        val loudnessKey = tuning.loudnessMakeup.toUpstreamKey()
+        val effectiveFit = CalibrationBridge.effectiveFitJson(raw, bass, loudnessKey)
+        val fitObj = JSONObject(effectiveFit)
+        val root = JSONObject(raw)
+        val rate = root.optJSONObject("measurement")?.optInt("rate_hz", 48_000) ?: 48_000
+        val bandCount = DynamicsProcessingEngine.DEFAULT_BAND_COUNT
+        val gains = CalibrationBridge.dpPreqGains(effectiveFit, bandCount, rate)
+        val centers = DynamicsProcessingEngine.dpBandCenterHz(bandCount)
+        val cutoffs = if (gains.cutoffHz.size == bandCount) {
+            gains.cutoffHz
+        } else {
+            GraphicEqSnapshot.bandEdges(bandCount).copyOfRange(1, bandCount + 1)
+        }
+        val preEq = if (gains.gainDb.size == bandCount) gains.gainDb else FloatArray(bandCount)
+        val ceiling = root.optJSONObject("safety")
+            ?.optDouble("limiter_ceiling_dbfs", PlaybackLimiterConfig.DEFAULT_CEILING_DBFS.toDouble())
+            ?.toFloat() ?: PlaybackLimiterConfig.DEFAULT_CEILING_DBFS
+        val qualityJson = root.optJSONObject("measurement")?.optJSONObject("quality")?.toString()
+        val harmonic = DeepBassHarmonicParams.fromJson(
+            CalibrationBridge.deepBassHarmonicParams(effectiveFit, qualityJson),
+        )
+        val inputGainLinear = fitObj.optDouble("input_gain_linear", 1.0).toFloat()
+        val bassShelfNominal = fitObj.optJSONObject("bass_shelf")
+            ?.optDouble("gain_db", 0.0)?.toFloat() ?: 0f
+        val netInput = fitObj.optDouble("net_input_gain_db", 0.0).toFloat()
+        val bypass = CalibrationBridge.bypassLevelMatchDb(effectiveFit).toFloat()
+        var inputGainDb = if (tuning.calibrationEnabled) netInput else bypass
+        var bassDelta: Float? = null
+        var postEq: FloatArray? = null
+        val wantLoudness = tuning.loudnessCompensation || (tuning.fullerBass && bassShelfNominal > 0f)
+        if (wantLoudness) {
+            val audioManager = getApplication<Application>().getSystemService(AudioManager::class.java)
+            val index = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val volumeDb = JSONObject(CalibrationBridge.mediaVolumeToDb(index, max)).getDouble("volume_db")
+            val apply = JSONObject(
+                CalibrationBridge.loudnessApply(
+                    volumeDb,
+                    tuning.loudnessCompensation,
+                    inputGainLinear.toDouble(),
+                    bassShelfNominal.toDouble(),
+                ),
+            )
+            val limiterLinear = apply.getDouble("limiter_input_gain_linear").toFloat()
+            val extraDb = 20f * log10(
+                limiterLinear.coerceAtLeast(1e-6f) / inputGainLinear.coerceAtLeast(1e-6f),
+            )
+            inputGainDb += extraDb
+            val effectiveBass = apply.optDouble("bass_shelf_gain_db", bassShelfNominal.toDouble()).toFloat()
+            bassDelta = effectiveBass - bassShelfNominal
+            if (tuning.loudnessCompensation && tuning.calibrationEnabled) {
+                val contourJson = CalibrationBridge.loudnessContourBands(
+                    apply.getDouble("loudcomp_volume_db"),
+                    bandCount,
+                )
+                val arr = JSONObject(contourJson).getJSONArray("gain_db")
+                postEq = FloatArray(arr.length()) { arr.getDouble(it).toFloat() }
+            }
+        }
+        val mbcAttached = if (serviceRunning) {
+            mbcActive
+        } else {
+            PlaybackLimiterConfig.useMbc(tuning.loudnessMakeup)
+        }
+        return GraphicEqSnapshotBuilder.build(
+            centersHz = centers,
+            cutoffsHz = cutoffs,
+            preEqDb = preEq,
+            bassShelfDeltaDb = bassDelta,
+            postEqDb = postEq,
+            loudnessEnabled = tuning.loudnessCompensation,
+            inputGainDb = inputGainDb,
+            deepBassEnabled = tuning.deepBass,
+            deepBassCornerHz = harmonic.cornerHz,
+            deepBassCeilHz = harmonic.ceilHz,
+            deepBassStrength = harmonic.strength,
+            makeup = tuning.loudnessMakeup,
+            mbcAttached = mbcAttached,
+            limiterCeilingDbfs = ceiling,
+            calibrationEnabled = tuning.calibrationEnabled,
+            hasProfile = true,
+        )
     }
 
     private fun org.json.JSONArray.toFloatArray(): FloatArray {
@@ -525,10 +689,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkPython() {
         viewModelScope.launch(Dispatchers.Main.immediate) {
+            pythonStatus = "Calibration engine: starting…"
             pythonStatus = runCatching {
                 CalibrationBridge.init(getApplication())
-                "Python: ${CalibrationBridge.ping()}"
-            }.getOrElse { "Python: ${it.message}" }
+                val ping = CalibrationBridge.ping()
+                if (ping == "ok") {
+                    "Calibration engine: ready"
+                } else {
+                    "Calibration engine: unavailable ($ping)"
+                }
+            }.getOrElse { error ->
+                val detail = error.message?.takeIf { it.isNotBlank() }
+                if (detail == null) {
+                    "Calibration engine: unavailable"
+                } else {
+                    "Calibration engine: unavailable ($detail)"
+                }
+            }
         }
     }
 

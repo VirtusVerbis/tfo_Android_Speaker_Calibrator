@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.tfs.speakercalib.ui.chart.ChartLegendMeasured
+import com.tfs.speakercalib.ui.chart.CollapsibleChartHelp
 import com.tfs.speakercalib.ui.chart.DeepBassEqualizerStrip
 import com.tfs.speakercalib.ui.chart.EqualizerChart
 import com.tfs.speakercalib.ui.chart.MeasuredResponseChart
@@ -115,7 +116,9 @@ fun ProfileDetailsScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         MeasuredResponseChart(data = data)
-                        ChartLegendMeasured()
+                        CollapsibleChartHelp {
+                            ChartLegendMeasured()
+                        }
                     }
                     if (data.hasEqualizerChart()) {
                         Text(
