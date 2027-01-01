@@ -112,6 +112,7 @@ fun DiagnosticsScreen(
             add("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             add("Device ${Build.MANUFACTURER} ${Build.MODEL}")
             add("UNPROCESSED mic: ${io.unprocessedSupported}")
+            add("Java capture source: ${io.javaCaptureSourceLabel}")
             add("Measurement IO: ${if (io.prefersAaudio) "AAudio (native)" else "Java AudioTrack/Record"}")
             profileIoLine?.let { add(it) }
             add("Audio route (first output): $route")

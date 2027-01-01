@@ -9,6 +9,10 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -55,38 +59,55 @@ class MeasurementAudioIo(private val context: Context) {
             return false
         }
 
+    /** Preferred Java capture source for Diagnostics; processed devices may still fall back to MIC. */
+    val javaCaptureSourceLabel: String
+        get() = if (unprocessedSupported) {
+            "UNPROCESSED"
+        } else {
+            "VOICE_RECOGNITION (MIC fallback)"
+        }
+
     /** Rough mic level in dBFS during silence (for pre-sweep quiet check). */
     suspend fun sampleAmbientRmsDb(durationMs: Int = 450): Double = withContext(Dispatchers.IO) {
         require(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED) {
             "RECORD_AUDIO not granted"
         }
-        val frames = (sampleRateHz * durationMs / 1000).coerceAtLeast(1024)
-        val record = buildAudioRecord(frames)
+        val processedPath = !unprocessedSupported
+        val settleFrames = if (processedPath) {
+            sampleRateHz * PROCESSED_AMBIENT_SETTLE_MS / 1000
+        } else {
+            0
+        }
+        val measureFrames = (sampleRateHz * durationMs / 1000).coerceAtLeast(1024)
+        val frames = settleFrames + measureFrames
+        val opened = openAudioRecord(frames)
         val scratch = ShortArray(WRITE_CHUNK_FRAMES * CHANNELS_IN)
         val buffer = ShortArray(frames * CHANNELS_IN)
         var samplesCollected = 0
-        record.startRecording()
+        opened.record.startRecording()
         try {
             while (samplesCollected < buffer.size) {
-                val read = record.read(scratch, 0, scratch.size)
+                val read = opened.record.read(scratch, 0, scratch.size)
                 if (read <= 0) break
                 val copy = min(read, buffer.size - samplesCollected)
                 scratch.copyInto(buffer, samplesCollected, 0, copy)
                 samplesCollected += copy
             }
         } finally {
-            runCatching { record.stop() }
-            record.release()
+            releaseOpened(opened)
         }
-        var sum = 0.0
-        for (i in 0 until samplesCollected) {
-            val s = buffer[i].toDouble() / Short.MAX_VALUE
-            sum += s * s
+        val ambientDb = if (processedPath) {
+            AmbientRms.processedDbfs(buffer, samplesCollected, settleFrames)
+        } else {
+            AmbientRms.rawDbfs(buffer, samplesCollected)
         }
-        if (samplesCollected == 0 || sum <= 0.0) return@withContext -120.0
-        val rms = kotlin.math.sqrt(sum / samplesCollected)
-        20.0 * kotlin.math.log10(rms.coerceAtLeast(1e-9))
+        Log.i(
+            tag,
+            "Ambient check unprocessed=$unprocessedSupported source=${sourceLabel(opened.source)} " +
+                "dBFS=${"%.1f".format(ambientDb)} samples=$samplesCollected settle=$settleFrames",
+        )
+        ambientDb
     }
 
     /** Low-level playback through the measurement path to settle the driver (capture discarded). */
@@ -148,7 +169,8 @@ class MeasurementAudioIo(private val context: Context) {
         val totalRecordFrames = recordLeadFrames + playbackPcm16.size / CHANNELS_OUT + recordTailFrames
         val recordBuffer = ShortArray(totalRecordFrames * CHANNELS_IN)
         val audioTrack = buildAudioTrack()
-        val audioRecord = buildAudioRecord(totalRecordFrames)
+        val opened = openAudioRecord(totalRecordFrames)
+        val audioRecord = opened.record
         audioTrack.play()
         audioRecord.startRecording()
         try {
@@ -184,9 +206,8 @@ class MeasurementAudioIo(private val context: Context) {
             }
         } finally {
             runCatching { audioTrack.stop() }
-            runCatching { audioRecord.stop() }
             audioTrack.release()
-            audioRecord.release()
+            releaseOpened(opened)
         }
         writeWav(outputFile, recordBuffer, sampleRateHz, CHANNELS_IN)
         lastCaptureInfo = MeasurementCaptureInfo(
@@ -238,12 +259,40 @@ class MeasurementAudioIo(private val context: Context) {
             .build()
     }
 
-    private fun buildAudioRecord(capacityFrames: Int): AudioRecord {
-        val source = if (unprocessedSupported) {
-            MediaRecorder.AudioSource.UNPROCESSED
-        } else {
-            MediaRecorder.AudioSource.MIC
+    private fun openAudioRecord(capacityFrames: Int): OpenAudioRecord {
+        if (unprocessedSupported) {
+            val record = createAudioRecord(capacityFrames, MediaRecorder.AudioSource.UNPROCESSED)
+            return OpenAudioRecord(record, MediaRecorder.AudioSource.UNPROCESSED)
         }
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+        )
+        var lastFailure: Exception? = null
+        for (source in sources) {
+            try {
+                val record = createAudioRecord(capacityFrames, source)
+                if (record.state != AudioRecord.STATE_INITIALIZED) {
+                    record.release()
+                    Log.w(tag, "AudioRecord source=${sourceLabel(source)} not initialized")
+                    continue
+                }
+                val effects = disableCaptureProcessing(record)
+                Log.d(
+                    tag,
+                    "Opened processed AudioRecord source=${sourceLabel(source)} " +
+                        "session=${record.audioSessionId} effects=${effects.size}",
+                )
+                return OpenAudioRecord(record, source, effects)
+            } catch (e: Exception) {
+                lastFailure = e
+                Log.w(tag, "AudioRecord source=${sourceLabel(source)} failed", e)
+            }
+        }
+        throw lastFailure ?: IllegalStateException("Could not open processed microphone")
+    }
+
+    private fun createAudioRecord(capacityFrames: Int, source: Int): AudioRecord {
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRateHz,
             AudioFormat.CHANNEL_IN_MONO,
@@ -262,6 +311,51 @@ class MeasurementAudioIo(private val context: Context) {
             )
             .build()
     }
+
+    private fun disableCaptureProcessing(record: AudioRecord): List<AudioEffect> {
+        val sessionId = record.audioSessionId
+        if (sessionId == 0) {
+            Log.d(tag, "Skip capture effects; sessionId=0")
+            return emptyList()
+        }
+        val effects = mutableListOf<AudioEffect>()
+        fun attach(effect: AudioEffect?) {
+            if (effect == null) return
+            runCatching { effect.enabled = false }
+            effects += effect
+        }
+        if (AutomaticGainControl.isAvailable()) {
+            attach(runCatching { AutomaticGainControl.create(sessionId) }.getOrNull())
+        }
+        if (NoiseSuppressor.isAvailable()) {
+            attach(runCatching { NoiseSuppressor.create(sessionId) }.getOrNull())
+        }
+        if (AcousticEchoCanceler.isAvailable()) {
+            attach(runCatching { AcousticEchoCanceler.create(sessionId) }.getOrNull())
+        }
+        return effects
+    }
+
+    private fun releaseOpened(opened: OpenAudioRecord) {
+        runCatching { opened.record.stop() }
+        opened.effects.forEach { effect ->
+            runCatching { effect.release() }
+        }
+        opened.record.release()
+    }
+
+    private fun sourceLabel(source: Int): String = when (source) {
+        MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        else -> source.toString()
+    }
+
+    private data class OpenAudioRecord(
+        val record: AudioRecord,
+        val source: Int,
+        val effects: List<AudioEffect> = emptyList(),
+    )
 
     private fun writeWav(file: File, samples: ShortArray, rate: Int, channels: Int) {
         file.parentFile?.mkdirs()
@@ -301,6 +395,7 @@ class MeasurementAudioIo(private val context: Context) {
         private const val WRITE_CHUNK_FRAMES = 1024
         const val WARMUP_MS_DEFAULT = 400
         const val WARMUP_ENABLED = true
+        const val PROCESSED_AMBIENT_SETTLE_MS = 200
 
         fun pcm16StereoFromBytes(bytes: ByteArray): ShortArray {
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)

@@ -7,7 +7,12 @@
 #include <vector>
 
 #define LOG_TAG "MeasurementIoNative"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+static constexpr int64_t kIoTimeoutNanos = 250LL * 1000 * 1000;
+static constexpr int64_t kStartTimeoutNanos = 2LL * 1000 * 1000 * 1000;
+static constexpr int kMaxIdleRetries = 40;
 
 static void writeWavHeader(std::ostream& out, uint32_t dataBytes, int rate, int channels) {
     out.write("RIFF", 4);
@@ -33,14 +38,48 @@ static void writeWavHeader(std::ostream& out, uint32_t dataBytes, int rate, int 
     out.write(reinterpret_cast<const char*>(&dataBytes), 4);
 }
 
+static bool waitUntilStarted(AAudioStream* stream) {
+    aaudio_stream_state_t state = AAudioStream_getState(stream);
+    const int64_t deadlineSlack = kStartTimeoutNanos;
+    int64_t waited = 0;
+    while (state != AAUDIO_STREAM_STATE_STARTED) {
+        aaudio_stream_state_t next = state;
+        const aaudio_result_t result = AAudioStream_waitForStateChange(
+                stream, state, &next, kIoTimeoutNanos);
+        waited += kIoTimeoutNanos;
+        if (result != AAUDIO_OK && result != AAUDIO_ERROR_TIMEOUT) {
+            LOGE("waitForStateChange failed: %s", AAudio_convertResultToText(result));
+            return false;
+        }
+        state = next;
+        if (state == AAUDIO_STREAM_STATE_DISCONNECTED ||
+            state == AAUDIO_STREAM_STATE_CLOSED ||
+            waited >= deadlineSlack) {
+            LOGE("stream did not start; state=%d", static_cast<int>(state));
+            return false;
+        }
+    }
+    return true;
+}
+
 static int pumpInput(AAudioStream* in, int16_t* captureMono, int totalFrames, int frameIndex) {
     int16_t scratch[1024];
+    int idleRetries = 0;
     while (frameIndex < totalFrames) {
         const int want = std::min(1024, totalFrames - frameIndex);
-        const auto read = AAudioStream_read(in, scratch, want, 0);
-        if (read <= 0) {
+        const auto read = AAudioStream_read(in, scratch, want, kIoTimeoutNanos);
+        if (read == 0 || read == AAUDIO_ERROR_TIMEOUT) {
+            if (++idleRetries > kMaxIdleRetries) {
+                LOGE("AAudio input stalled at frame %d/%d", frameIndex, totalFrames);
+                break;
+            }
+            continue;
+        }
+        if (read < 0) {
+            LOGE("AAudio read failed: %s", AAudio_convertResultToText(read));
             break;
         }
+        idleRetries = 0;
         for (int i = 0; i < read; ++i) {
             captureMono[frameIndex + i] = scratch[i];
         }
@@ -138,34 +177,70 @@ Java_com_tfs_speakercalib_audio_MeasurementIoNative_recordWhilePlayingNative(
         return JNI_FALSE;
     }
 
-    AAudioStream_requestStart(inStream);
-    AAudioStream_requestStart(outStream);
+    if (AAudioStream_requestStart(inStream) != AAUDIO_OK ||
+        AAudioStream_requestStart(outStream) != AAUDIO_OK ||
+        !waitUntilStarted(inStream) ||
+        !waitUntilStarted(outStream)) {
+        LOGE("Failed to start AAudio streams");
+        cleanup();
+        return JNI_FALSE;
+    }
 
     int recordFrame = 0;
     while (recordFrame < leadFrames) {
-        recordFrame = pumpInput(inStream, capture.data(), leadFrames, recordFrame);
+        const int next = pumpInput(inStream, capture.data(), leadFrames, recordFrame);
+        if (next <= recordFrame) {
+            break;
+        }
+        recordFrame = next;
     }
 
     int playFrame = 0;
+    int idleWriteRetries = 0;
     while (playFrame < playFrames) {
         const int chunk = std::min(1024, playFrames - playFrame);
         const auto written = AAudioStream_write(
                 outStream,
                 playData + static_cast<ptrdiff_t>(playFrame) * 2,
                 chunk,
-                0);
-        if (written <= 0) {
+                kIoTimeoutNanos);
+        if (written == 0 || written == AAUDIO_ERROR_TIMEOUT) {
+            if (++idleWriteRetries > kMaxIdleRetries) {
+                LOGE("AAudio output stalled at frame %d/%d", playFrame, playFrames);
+                break;
+            }
+            continue;
+        }
+        if (written < 0) {
+            LOGE("AAudio write failed: %s", AAudio_convertResultToText(written));
             break;
         }
+        idleWriteRetries = 0;
         playFrame += static_cast<int>(written);
         const int target = std::min(leadFrames + playFrame, totalRecordFrames);
         while (recordFrame < target) {
-            recordFrame = pumpInput(inStream, capture.data(), target, recordFrame);
+            const int next = pumpInput(inStream, capture.data(), target, recordFrame);
+            if (next <= recordFrame) {
+                break;
+            }
+            recordFrame = next;
         }
     }
 
     while (recordFrame < totalRecordFrames) {
-        recordFrame = pumpInput(inStream, capture.data(), totalRecordFrames, recordFrame);
+        const int next = pumpInput(inStream, capture.data(), totalRecordFrames, recordFrame);
+        if (next <= recordFrame) {
+            break;
+        }
+        recordFrame = next;
+    }
+
+    const bool complete = playFrame >= playFrames && recordFrame >= totalRecordFrames;
+    if (!complete) {
+        LOGE("Incomplete AAudio IO play=%d/%d record=%d/%d",
+             playFrame, playFrames, recordFrame, totalRecordFrames);
+        cleanup();
+        return JNI_FALSE;
     }
 
     const char* path = env->GetStringUTFChars(outputPath, nullptr);
@@ -181,6 +256,8 @@ Java_com_tfs_speakercalib_audio_MeasurementIoNative_recordWhilePlayingNative(
         env->ReleaseStringUTFChars(outputPath, path);
     }
 
+    LOGI("AAudio capture complete play=%d record=%d unprocessed=%d",
+         playFrame, recordFrame, useUnprocessedMic ? 1 : 0);
     cleanup();
     return ok ? JNI_TRUE : JNI_FALSE;
 }

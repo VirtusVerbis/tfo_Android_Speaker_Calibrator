@@ -105,7 +105,10 @@ fun MainScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
-        if (grants[Manifest.permission.RECORD_AUDIO] == true && activityResumed) {
+        if (grants[Manifest.permission.RECORD_AUDIO] == true && activityResumed &&
+            viewModel.calibrationState !is CalibrationState.Running &&
+            !viewModel.checkRunning
+        ) {
             spectrumCapture.release()
             spectrumCapture.start()
         }
@@ -140,8 +143,9 @@ fun MainScreen(
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    LaunchedEffect(activityResumed) {
-        if (activityResumed) {
+    val measuring = viewModel.calibrationState is CalibrationState.Running || viewModel.checkRunning
+    LaunchedEffect(activityResumed, measuring) {
+        if (activityResumed && !measuring) {
             spectrumCapture.start()
         } else {
             spectrumCapture.release()
