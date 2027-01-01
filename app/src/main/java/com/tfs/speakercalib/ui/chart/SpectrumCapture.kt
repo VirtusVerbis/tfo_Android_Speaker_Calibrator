@@ -59,7 +59,12 @@ class SpectrumCapture(
                                 },
                             )
                             smoothed = if (smoothed.size == mapped.size) {
-                                SpectrumBandMapper.smooth(smoothed, mapped)
+                                SpectrumBandMapper.smooth(
+                                    smoothed,
+                                    mapped,
+                                    attack = SpectrumDisplayConfig.BAND_SMOOTH_ATTACK,
+                                    release = SpectrumDisplayConfig.BAND_SMOOTH_RELEASE,
+                                )
                             } else {
                                 mapped
                             }

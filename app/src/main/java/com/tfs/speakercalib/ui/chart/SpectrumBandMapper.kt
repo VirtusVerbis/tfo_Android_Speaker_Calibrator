@@ -77,7 +77,7 @@ object SpectrumBandMapper {
     fun updatePeaks(
         peaks: FloatArray,
         current: FloatArray,
-        decay: Float = 0.018f,
+        decay: Float = SpectrumDisplayConfig.PEAK_HOLD_DECAY_PER_FRAME,
     ): FloatArray {
         val size = current.size
         val out = FloatArray(size)
@@ -92,8 +92,8 @@ object SpectrumBandMapper {
     fun smooth(
         previous: FloatArray,
         next: FloatArray,
-        attack: Float = 0.55f,
-        release: Float = 0.22f,
+        attack: Float = SpectrumDisplayConfig.BAND_SMOOTH_ATTACK,
+        release: Float = SpectrumDisplayConfig.BAND_SMOOTH_RELEASE,
     ): FloatArray {
         val size = minOf(previous.size, next.size)
         val out = FloatArray(next.size)

@@ -73,6 +73,7 @@ import com.tfs.speakercalib.ui.chart.MeasuredResponseChart
 import com.tfs.speakercalib.ui.chart.SpectrumBandMapper
 import com.tfs.speakercalib.ui.chart.SpectrumBands
 import com.tfs.speakercalib.ui.chart.SpectrumCapture
+import com.tfs.speakercalib.ui.chart.SpectrumDisplayConfig
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,7 +99,11 @@ fun MainScreen(
         SpectrumCapture { bands ->
             mainHandler.post {
                 spectrumBands = bands
-                spectrumPeaks = SpectrumBandMapper.updatePeaks(spectrumPeaks, bands)
+                spectrumPeaks = SpectrumBandMapper.updatePeaks(
+                    spectrumPeaks,
+                    bands,
+                    decay = SpectrumDisplayConfig.PEAK_HOLD_DECAY_PER_FRAME,
+                )
             }
         }
     }
